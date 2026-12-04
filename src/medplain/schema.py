@@ -1,0 +1,61 @@
+"""Pydantic schemas for care plans extracted from discharge summaries."""
+
+from pydantic import BaseModel, ConfigDict, Field, ValidationInfo, model_validator
+
+
+class SourceQuotedModel(BaseModel):
+    """Base model that verifies its quote against the original source text."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    source_quote: str = Field(min_length=1, max_length=300)
+
+    @model_validator(mode="after")
+    def quote_is_in_source(self, info: ValidationInfo) -> "SourceQuotedModel":
+        source_text = (info.context or {}).get("source_text")
+        if not isinstance(source_text, str):
+            raise ValueError("validation context must include the raw source text as 'source_text'")
+        if self.source_quote not in source_text:
+            raise ValueError("source_quote must be a verbatim substring of source_text")
+        return self
+
+
+class QuotedText(SourceQuotedModel):
+    """Text extracted from a source, with its supporting verbatim quote."""
+
+    text: str = Field(min_length=1)
+
+
+class Medication(SourceQuotedModel):
+    """A medication instruction from a discharge summary."""
+
+    name: str = Field(min_length=1)
+    dose: str = Field(min_length=1)
+    frequency: str = Field(min_length=1)
+    duration_days: int | None = None
+    with_food: bool | None = None
+
+
+class WarningItem(SourceQuotedModel):
+    """A warning or symptom requiring attention."""
+
+    text: str = Field(min_length=1)
+
+
+class FollowUp(SourceQuotedModel):
+    """A follow-up instruction."""
+
+    instruction: str = Field(min_length=1)
+    when: str | None = Field(default=None, min_length=1)
+
+
+class CarePlan(BaseModel):
+    """Structured care plan extracted from a hospital discharge summary."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    diagnosis_summary: QuotedText
+    medications: list[Medication]
+    warnings: list[WarningItem]
+    follow_ups: list[FollowUp]
+    lifestyle_advice: list[QuotedText]

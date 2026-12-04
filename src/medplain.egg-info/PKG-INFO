@@ -1,0 +1,91 @@
+Metadata-Version: 2.4
+Name: medplain
+Version: 0.1.0
+Summary: Typed schemas for care plans extracted from hospital discharge summaries
+Requires-Python: >=3.11
+Description-Content-Type: text/markdown
+Requires-Dist: openai<3,>=1.0
+Requires-Dist: pydantic<3,>=2.7
+Provides-Extra: dev
+Requires-Dist: pytest>=8.0; extra == "dev"
+Requires-Dist: ruff>=0.5; extra == "dev"
+
+# medplain
+
+`medplain` provides Pydantic schemas for representing care plans extracted from
+hospital discharge summaries. Every extracted item includes a source quote that
+must exactly match a substring of the original summary.
+
+## Requirements
+
+- Python 3.11+
+
+## Install
+
+```bash
+python -m pip install -e ".[dev]"
+```
+
+## Validate a care plan
+
+Pass the original summary text in Pydantic's validation context as `source_text`.
+Validation fails if a quote is missing, is not a string, or is not a verbatim
+substring of that text.
+
+```python
+from medplain.schema import CarePlan
+
+summary = "The patient should take metformin 500 mg twice daily with food."
+plan = CarePlan.model_validate(
+    {
+        "diagnosis_summary": {
+            "text": "Type 2 diabetes mellitus.",
+            "source_quote": "Type 2 diabetes mellitus.",
+        },
+        "medications": [
+            {
+                "name": "metformin",
+                "dose": "500 mg",
+                "frequency": "twice daily",
+                "duration_days": None,
+                "with_food": True,
+                "source_quote": "metformin 500 mg twice daily with food",
+            }
+        ],
+        "warnings": [],
+        "follow_ups": [],
+        "lifestyle_advice": [],
+    },
+    context={"source_text": summary},
+)
+```
+
+Run tests and lint:
+
+```bash
+pytest
+ruff check .
+```
+
+The discharge summary in `samples/discharge_001.txt` is synthetic and contains
+no real patient data.
+
+## Extract with an LLM
+
+`extract_care_plan` uses an OpenAI-compatible chat completions API. By default,
+it connects to Ollama at `http://localhost:11434/v1` with model `llama3.1:8b`.
+Set `LLM_BASE_URL` and `LLM_MODEL` to use another compatible backend; set
+`LLM_API_KEY` (or `OPENAI_API_KEY`) when the backend requires a key.
+
+```python
+from medplain.planner import NeedsReview, extract_care_plan
+
+result = extract_care_plan(summary)
+if isinstance(result, NeedsReview):
+    print(result.raw_model_output)
+else:
+    print(result.model_dump())
+```
+
+Invalid model output is retried once. If it still fails validation, the planner
+returns `NeedsReview` with the final raw model output.
