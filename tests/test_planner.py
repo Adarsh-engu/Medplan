@@ -109,7 +109,7 @@ def test_extracts_valid_care_plan_from_sample_using_segment_ids() -> None:
     assert "source_ids" in json.dumps(request["response_format"]["json_schema"]["schema"])
     assert request["temperature"] == 0
     assert "S1:" in request["messages"][1]["content"]
-    assert "do not copy any summary text" in request["messages"][0]["content"].lower()
+    assert "do not copy or paraphrase" in request["messages"][0]["content"].lower()
 
 
 def test_retries_wrong_segment_id_then_returns_plan() -> None:
@@ -129,7 +129,7 @@ def test_retries_wrong_segment_id_then_returns_plan() -> None:
     assert "unknown segment ID(s): S9999" in retry_prompt
 
 
-def test_empty_text_retries_with_field_named() -> None:
+def test_empty_text_is_filled_from_resolved_segment() -> None:
     summary = discharge_summary()
     invalid_plan = valid_plan(summary)
     invalid_plan["diagnosis_summary"]["text"] = ""
@@ -138,10 +138,65 @@ def test_empty_text_retries_with_field_named() -> None:
     result = extract_care_plan(summary, client=client)
 
     assert isinstance(result, CarePlan)
-    retry_prompt = client.chat.completions.create.call_args_list[1].kwargs["messages"][1][
-        "content"
+    assert result.diagnosis_summary.text == result.diagnosis_summary.source_quote
+    assert client.chat.completions.create.call_count == 1
+
+
+def test_null_medication_fields_are_parsed_from_sample_segments() -> None:
+    summary = discharge_summary()
+    model_output = {
+        "diagnosis_summary": {"text": "null", "source_ids": ["S8"]},
+        "medications": [
+            {
+                "name": "null",
+                "dose": "null",
+                "frequency": "null",
+                "source_ids": ["S11"],
+            },
+            {
+                "name": "null",
+                "dose": "null",
+                "frequency": "null",
+                "source_ids": ["S13"],
+            },
+        ],
+        "warnings": [],
+        "follow_ups": [],
+        "lifestyle_advice": [],
+    }
+    client = mock_client(json.dumps(model_output))
+
+    result = extract_care_plan(summary, client=client)
+
+    assert isinstance(result, CarePlan)
+    assert [
+        (medication.name, medication.dose, medication.frequency)
+        for medication in result.medications
+    ] == [
+        ("Metformin", "500 mg", "twice daily"),
+        ("Amlodipine", "5 mg", "once daily"),
     ]
-    assert "diagnosis_summary.text" in retry_prompt
+
+
+def test_post_pass_fills_safety_lifestyle_and_follow_up_items() -> None:
+    summary = discharge_summary()
+    model_output = valid_plan(summary)
+    model_output["warnings"] = []
+    model_output["follow_ups"] = []
+    model_output["lifestyle_advice"] = []
+    client = mock_client(json.dumps(model_output))
+
+    result = extract_care_plan(summary, client=client)
+
+    assert isinstance(result, CarePlan)
+    assert [warning.text for warning in result.warnings] == [
+        "Call your clinician for persistent vomiting or unusually high home blood sugar.",
+        "Seek urgent care for chest pain or difficulty breathing.",
+    ]
+    assert len(result.lifestyle_advice) == 2
+    assert len(result.follow_ups) == 1
+    assert result.follow_ups[0].when == "in 2 weeks"
+    assert result.follow_ups[0].instruction == result.follow_ups[0].source_quote
 
 
 def test_unknown_segment_id_returns_needs_review() -> None:

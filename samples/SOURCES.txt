@@ -1,0 +1,22 @@
+SOURCES (medplain samples)
+
+Source: MTSamples (mtsamples.com), transcribed medical transcription sample reports.
+Copy used: the Kaggle "Medical Transcriptions" dataset by Tara Boyle (https://www.kaggle.com/datasets/tboyle10/medicaltranscriptions), read via the GitHub mirror https://github.com/neurazlab/mtsamplesFR (data/mtsamples.csv), whose README states "license: CC0: Public Domain".
+
+Terms, as checked 2026-12-03:
+- The Kaggle/mirror licence label is CC0. That label was applied by the dataset uploader, not by MTSamples itself.
+- MTSamples' own pages (https://www.mtsamples.com/site/pages/disclaimer.asp and /site_search.asp) say the reports are for reference/education only, contributed by users, with no accuracy guarantee. They state all names, places and dates have been changed or removed, so they are not real identifiable patient data. They do not grant an explicit open licence.
+- Practical read: fine for a hackathon demo and testing. Do not claim the text is clinically verified, and credit MTSamples. If you publish the repo, keep this file and say the samples are for testing only.
+
+Files (CSV row index is 0-based in data/mtsamples.csv):
+01_diabetes_htn_lap_chole.txt | CSV row 3412 | "Discharge Summary - 11" | Diabetes + hypertension, gallbladder surgery
+02_messy_copd_chf_diabetes_gi_bleed.txt | CSV row 3401 | "Discharge Summary - 2" | Abbreviation-heavy (q.i.d., t.i.d., NPH), many conditions
+03_copd_asthmatic_bronchitis.txt | CSV row 3974 | "COPD - Discharge Summary" | Asthmatic bronchitis on COPD
+04_pediatric_reactive_airway_pneumonia.txt | CSV row 1936 | "Discharge Summary - Respiratory Distress" | Child, reactive airways / asthma-like
+05_cardiac_transfer_dm_htn.txt | CSV row 3986 | "Cardiac Transfer Summary" | Chest pain, diabetes, hypertension
+06_chf_pleural_effusion_htn.txt | CSV row 3977 | "CHF & Pleural Effusion - Discharge Summary" | Heart failure, hypertension
+07_post_thyroidectomy.txt | CSV row 3222 | "Post Thyroidectomy - Discharge Summary" | Post-surgery
+08_orif_tibial_fracture_dm2.txt | CSV row 2114 | "ORIF - Discharge Summary" | Post-surgery orthopedic, type 2 diabetes
+09_pacemaker_dm_htn.txt | CSV row 3408 | "Discharge Summary - 13" | Pacemaker, diabetes, hypertension
+10_aspiration_pneumonia_copd.txt | CSV row 3895 | "Pneumonia & COPD - Discharge Summary" | Long, COPD + hyperglycemia
+Edits: only added blank lines between section headings. Text is otherwise unchanged. Placeholders like Ms. ABC, Dr. X are in the originals.

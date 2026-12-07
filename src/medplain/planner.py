@@ -17,19 +17,18 @@ from pydantic import (
     model_validator,
 )
 
+from medplain.safety import SAFETY_CUE
 from medplain.schema import CarePlan
 
 SYSTEM_PROMPT = """You are a clinical information extraction engine. Extract ONLY what is
 explicitly stated in the summary segments. Never infer or add medical knowledge. Return strict
 JSON matching the provided schema.
 
-For each source_ids field, choose one or more segment IDs that support the corresponding item.
-Do not copy any summary text. The application resolves IDs to exact source text. Text fields are
-separate from source_ids and may be plain paraphrases.
-
-Each medication must use exactly one segment that contains its name and dose. Set with_food to
-true or false only when that segment mentions food, meals, or an empty stomach; otherwise use null.
-All text and instruction values must be non-empty.
+For each item, output ONLY source_ids and leave all other fields out. Choose segment IDs that
+support that item. Do not copy or paraphrase any summary text; the application fills it from the
+selected segments. Each medication must use exactly one segment containing its name and dose.
+Set with_food to true or false only when that segment mentions food, meals, or an empty stomach;
+otherwise use null.
 
 Worked example:
 Numbered summary:
@@ -37,19 +36,11 @@ S1: The patient has a mild ankle sprain.
 S2: Rest the ankle for two days.
 Valid JSON:
 {
-  "diagnosis_summary": {
-    "text": "Mild ankle sprain.",
-    "source_ids": ["S1"]
-  },
+  "diagnosis_summary": {"source_ids": ["S1"]},
   "medications": [],
   "warnings": [],
   "follow_ups": [],
-  "lifestyle_advice": [
-    {
-      "text": "Rest the ankle for two days.",
-      "source_ids": ["S2"]
-    }
-  ]
+  "lifestyle_advice": [{"source_ids": ["S2"]}]
 }
 """
 
@@ -57,6 +48,10 @@ _SENTENCE_BOUNDARY = re.compile(r"(?<=[.!?])\s+")
 _LIST_ITEM = re.compile(r"^\s*(?:[-*•]|\d+[.)])\s+")
 _INLINE_LABEL = re.compile(r"^\s*[^:]{1,40}:\s+\S")
 _FOOD_MENTION = re.compile(r"\b(?:food|meals?|empty stomach)\b", re.IGNORECASE)
+_FOLLOW_UP_WHEN = re.compile(
+    r"\b(in\s+\d+\s+(?:weeks?|days?)|next week|tomorrow)\b",
+    re.IGNORECASE,
+)
 
 
 @dataclass(frozen=True)
@@ -92,13 +87,13 @@ class _SegmentedItem(BaseModel):
 
 
 class _QuotedTextExtraction(_SegmentedItem):
-    text: str = Field(min_length=1)
+    text: str | None = None
 
 
 class _MedicationExtraction(_SegmentedItem):
-    name: str = Field(min_length=1)
-    dose: str = Field(min_length=1)
-    frequency: str = Field(min_length=1)
+    name: str | None = None
+    dose: str | None = None
+    frequency: str | None = None
     duration_days: int | None = None
     with_food: bool | None = None
 
@@ -112,9 +107,19 @@ class _MedicationExtraction(_SegmentedItem):
     @model_validator(mode="after")
     def medication_must_be_grounded(self, info: ValidationInfo) -> "_MedicationExtraction":
         segments: dict[str, Segment] = (info.context or {}).get("segments", {})
-        quote = " ".join(segments[segment_id].text for segment_id in self.source_ids)
+        quote = segments[self.source_ids[0]].text
         normalized_quote = _normalize_whitespace(quote).casefold()
 
+        self.name = _missing_text(self.name) or _parse_medication_name(quote)
+        self.dose = _missing_text(self.dose) or _parse_medication_dose(quote)
+        self.frequency = _missing_text(self.frequency) or _parse_medication_frequency(quote)
+
+        if self.name is None:
+            raise ValueError("field 'name': could not parse medication name from cited segment")
+        if self.dose is None:
+            raise ValueError("field 'dose': could not parse medication dose from cited segment")
+        if self.frequency is None:
+            raise ValueError("field 'frequency': could not parse frequency from cited segment")
         if _normalize_whitespace(self.name).casefold() not in normalized_quote:
             raise ValueError(
                 f"field 'name': resolved quote does not contain medication name {self.name!r}"
@@ -130,12 +135,12 @@ class _MedicationExtraction(_SegmentedItem):
 
 
 class _WarningExtraction(_SegmentedItem):
-    text: str = Field(min_length=1)
+    text: str | None = None
 
 
 class _FollowUpExtraction(_SegmentedItem):
-    instruction: str = Field(min_length=1)
-    when: str | None = Field(default=None, min_length=1)
+    instruction: str | None = None
+    when: str | None = None
 
 
 class _CarePlanExtraction(BaseModel):
@@ -150,6 +155,59 @@ class _CarePlanExtraction(BaseModel):
 
 def _normalize_whitespace(text: str) -> str:
     return " ".join(text.split())
+
+
+def _missing_text(value: str | None) -> str | None:
+    if value is None or value.strip().casefold() in {"", "null", "none", "n/a"}:
+        return None
+    return value
+
+
+_MEDICATION_NAME = re.compile(r"^\s*(?:[-*•]|\d+[.)])?\s*([A-Za-z][A-Za-z0-9-]*)")
+_MEDICATION_DOSE = re.compile(
+    r"\b\d+(?:\.\d+)?\s*(?:mg|mcg|g|ml|units)\b",
+    re.IGNORECASE,
+)
+_MEDICATION_FREQUENCIES = (
+    (re.compile(r"\bthree times daily\b", re.IGNORECASE), "three times daily"),
+    (re.compile(r"\btwice daily\b|\btwice a day\b", re.IGNORECASE), "twice daily"),
+    (re.compile(r"\bonce daily\b|\bonce a day\b", re.IGNORECASE), "once daily"),
+    (re.compile(r"\bat night\b|\bevery night\b", re.IGNORECASE), "at night"),
+)
+
+
+def _parse_medication_name(segment_text: str) -> str | None:
+    match = _MEDICATION_NAME.match(segment_text)
+    return match.group(1) if match else None
+
+
+def _parse_medication_dose(segment_text: str) -> str | None:
+    match = _MEDICATION_DOSE.search(segment_text)
+    return _normalize_whitespace(match.group(0)) if match else None
+
+
+def _parse_medication_frequency(segment_text: str) -> str | None:
+    for pattern, frequency in _MEDICATION_FREQUENCIES:
+        if pattern.search(segment_text):
+            return frequency
+    return None
+
+
+def _is_heading(segment: Segment) -> bool:
+    stripped = segment.text.strip()
+    return stripped.endswith(":") or (
+        stripped.isupper() and any(character.isalpha() for character in stripped)
+    )
+
+
+def _parse_follow_up_when(segment_text: str) -> str | None:
+    match = _FOLLOW_UP_WHEN.search(_normalize_whitespace(segment_text))
+    if not match:
+        return None
+    phrase = match.group(1).casefold()
+    if phrase == "tomorrow" or phrase == "next week":
+        return phrase
+    return re.sub(r"\s+", " ", phrase)
 
 
 def number_segments(source_text: str) -> list[Segment]:
@@ -240,17 +298,119 @@ def _resolve_extraction(
 
     def resolve(value: Any) -> Any:
         if isinstance(value, dict):
-            result = {key: resolve(item) for key, item in value.items() if key != "source_ids"}
+            result = {
+                key: resolve(item)
+                for key, item in value.items()
+                if key != "source_ids"
+            }
             if "source_ids" in value:
+                segment_texts = [segments[segment_id].text for segment_id in value["source_ids"]]
                 result["source_quote"] = _quote_for_ids(
                     source_text, value["source_ids"], segments
                 )
+                for key, item in result.items():
+                    if isinstance(item, str):
+                        result[key] = _missing_text(item)
+                if "text" in result and result["text"] is None:
+                    result["text"] = " ".join(segment_texts)
+                if "instruction" in result and result["instruction"] is None:
+                    result["instruction"] = " ".join(segment_texts)
+                if "when" in result:
+                    result["when"] = _missing_text(result["when"])
             return result
         if isinstance(value, list):
             return [resolve(item) for item in value]
+        if isinstance(value, str):
+            return _missing_text(value)
         return value
 
     return CarePlan.model_validate(resolve(data), context={"source_text": source_text})
+
+
+def _used_segment_ids(extraction: _CarePlanExtraction) -> set[str]:
+    items = [
+        extraction.diagnosis_summary,
+        *extraction.medications,
+        *extraction.warnings,
+        *extraction.follow_ups,
+        *extraction.lifestyle_advice,
+    ]
+    return {segment_id for item in items for segment_id in item.source_ids}
+
+
+def _add_deterministic_items(
+    extraction: _CarePlanExtraction,
+    segments: list[Segment],
+) -> _CarePlanExtraction:
+    """Include unselected safety, care-instruction, and follow-up segments."""
+    segments_by_id = {segment.id: segment for segment in segments}
+    context = {"segments": segments_by_id}
+    used_ids = _used_segment_ids(extraction)
+    actionable_ids = {
+        segment_id
+        for item in [*extraction.medications, *extraction.warnings, *extraction.follow_ups]
+        for segment_id in item.source_ids
+    }
+    warnings = list(extraction.warnings)
+    follow_ups = [
+        item.model_copy(
+            update={
+                "when": _parse_follow_up_when(
+                    " ".join(segments_by_id[segment_id].text for segment_id in item.source_ids)
+                )
+            }
+        )
+        if _missing_text(item.when) is None
+        else item
+        for item in extraction.follow_ups
+    ]
+    lifestyle_advice = list(extraction.lifestyle_advice)
+    latest_heading = ""
+
+    for segment in segments:
+        if _is_heading(segment):
+            latest_heading = segment.text.casefold()
+            continue
+        if SAFETY_CUE.search(segment.text) and segment.id not in actionable_ids:
+            warnings.append(
+                _WarningExtraction.model_validate(
+                    {"source_ids": [segment.id], "text": segment.text},
+                    context=context,
+                )
+            )
+            used_ids.add(segment.id)
+            actionable_ids.add(segment.id)
+            continue
+        if segment.id in used_ids:
+            continue
+        if "care instructions" in latest_heading or "lifestyle" in latest_heading:
+            lifestyle_advice.append(
+                _QuotedTextExtraction.model_validate(
+                    {"source_ids": [segment.id], "text": segment.text},
+                    context=context,
+                )
+            )
+            used_ids.add(segment.id)
+        elif "follow" in latest_heading:
+            follow_ups.append(
+                _FollowUpExtraction.model_validate(
+                    {
+                        "source_ids": [segment.id],
+                        "instruction": segment.text,
+                        "when": _parse_follow_up_when(segment.text),
+                    },
+                    context=context,
+                )
+            )
+            used_ids.add(segment.id)
+
+    return extraction.model_copy(
+        update={
+            "warnings": warnings,
+            "follow_ups": follow_ups,
+            "lifestyle_advice": lifestyle_advice,
+        }
+    )
 
 
 def _retry_guidance(error: ValidationError) -> str:
@@ -306,6 +466,7 @@ def extract_care_plan(source_text: str, *, client: OpenAI | None = None) -> Care
                 raw_model_output,
                 context={"segments": segments_by_id},
             )
+            extraction = _add_deterministic_items(extraction, segments)
             return _resolve_extraction(extraction, source_text, segments_by_id)
         except ValidationError as error:
             if attempt == 0:

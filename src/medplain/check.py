@@ -4,13 +4,10 @@ import re
 from dataclasses import dataclass
 
 from medplain.planner import Segment, number_segments
+from medplain.safety import SAFETY_CUE
 from medplain.schema import CarePlan
 
 _NUMBER_PATTERN = re.compile(r"\d+(?:[.,:/-]\d+)*")
-_SAFETY_CUE = re.compile(
-    r"\b(?:call|seek|urgent|emergency|avoid|do\s+not|stop|warning|chest\s+pain|bleeding)\b",
-    re.IGNORECASE,
-)
 
 
 @dataclass(frozen=True)
@@ -135,7 +132,15 @@ def check_faithfulness(
     unused_safety_segments = tuple(
         segment
         for segment in segments
-        if _SAFETY_CUE.search(segment.text) and segment.id not in safety_used_ids
+        if SAFETY_CUE.search(segment.text)
+        and not (
+            segment.text.strip().endswith(":")
+            or (
+                segment.text.strip().isupper()
+                and any(character.isalpha() for character in segment.text)
+            )
+        )
+        and segment.id not in safety_used_ids
     )
     return FaithfulnessReport(
         unverified_tokens=tuple(unverified),
