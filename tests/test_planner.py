@@ -863,6 +863,65 @@ def test_one_week_medication_duration_is_seven_days() -> None:
         assert parsed.duration_days == 7
 
 
+def test_combination_medication_keeps_parenthetical_name_and_tablet_count_dose() -> None:
+    summary = (
+        "DISCHARGE MEDICATIONS:\n"
+        "- Tab. Iron + Folic acid (IFA) 1 tab PO OD\n"
+        "- Tab. IFA (Iron 60 mg + Folic acid 500 mcg) 1 tab PO OD"
+    )
+
+    medications = scan_medication_lines(number_segments(summary)).medications
+
+    assert len(medications) == 2
+    assert medications[0].name == "Iron + Folic acid (IFA)"
+    assert medications[0].dose == "1 tab"
+    assert medications[1].name == "IFA (Iron 60 mg + Folic acid 500 mcg)"
+    assert medications[1].dose == "1 tab"
+    for medication in medications:
+        for opening, closing in (("(", ")"), ("[", "]"), ("{", "}")):
+            assert medication.name.count(opening) == medication.name.count(closing)
+
+
+def test_common_tablet_capsule_sachet_puff_drop_and_unit_counts_are_doses() -> None:
+    for dose in (
+        "1 tablet",
+        "2 tabs",
+        "1 cap",
+        "2 capsules",
+        "1 sachet",
+        "2 puffs",
+        "1 drop",
+        "1 unit",
+    ):
+        parsed = parse_medication_segment(
+            number_segments(f"Tab. Iron {dose} PO OD")[0],
+            in_medication_section=True,
+        )
+
+        assert parsed is not None
+        assert parsed.dose == dose
+
+
+def test_medication_duration_parses_local_abbreviations_and_text() -> None:
+    for instruction, expected_text, expected_days in (
+        ("x 1/12", "1 month", 30),
+        ("x 2/52", "2 weeks", 14),
+        ("x 7/7", "1 week", 7),
+        ("x 1/52", "1 week", 7),
+        ("x 5 days", "5 days", 5),
+        ("till review", "till review", None),
+        ("lifelong", "lifelong", None),
+    ):
+        parsed = parse_medication_segment(
+            number_segments(f"Tab. Iron 1 tab PO OD {instruction}")[0],
+            in_medication_section=True,
+        )
+
+        assert parsed is not None
+        assert parsed.duration_text == expected_text
+        assert parsed.duration_days == expected_days
+
+
 def test_summary_segments_preserve_exact_original_substrings() -> None:
     summary = "First sentence.  Second sentence.\n- A list line.\n"
 

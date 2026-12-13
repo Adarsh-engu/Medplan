@@ -162,6 +162,8 @@ class _MedicationExtraction(_SegmentedItem):
             raise ValueError(
                 f"field 'name': could not parse medication name from segment {self.source_ids[0]}"
             )
+        if not _has_balanced_brackets(self.name):
+            raise ValueError(f"field 'name': medication name has unbalanced brackets {self.name!r}")
         if _normalize_whitespace(self.name).casefold() not in normalized_quote:
             raise ValueError(
                 f"field 'name': resolved quote does not contain medication name {self.name!r}"
@@ -486,7 +488,7 @@ def _is_section_label(
     name = _parse_medication_name(text)
     has_medication_evidence = (
         _LIST_ITEM.match(text) is not None
-        or _MEDICATION_DOSE.search(text) is not None
+        or _medication_dose_match(text) is not None
         or _has_dosage_form(text)
         or _drug_reference_match(name, drug_reference or {}) is not None
     )
@@ -509,7 +511,7 @@ def _is_stopped_medication_line(
     name = _parse_medication_name(text)
     return (
         _has_dosage_form(text)
-        or _MEDICATION_DOSE.search(text) is not None
+        or _medication_dose_match(text) is not None
         or _drug_reference_match(name, drug_reference or {}) is not None
     )
 
@@ -645,7 +647,7 @@ def _stopped_medicine_texts(text: str) -> list[str]:
 
     texts = []
     for chunk in _RUN_ON_MEDICATION_DELIMITER.split(text):
-        dose_match = _MEDICATION_DOSE.search(chunk)
+        dose_match = _medication_dose_match(chunk)
         if dose_match is not None:
             medicine = chunk[: dose_match.end()].strip()
             if medicine and medicine.casefold() not in {existing.casefold() for existing in texts}:
@@ -750,7 +752,8 @@ def instruction_bearing_segment_ids(segments: list[Segment]) -> set[str]:
 
 _MEDICATION_NAME = re.compile(r"^\s*(?:[-*•]|\d+[.)])?\s*([A-Za-z][A-Za-z0-9-]*)")
 _MEDICATION_DOSE = re.compile(
-    r"\b\d+(?:/\d+)?(?:\.\d+)?\s*(?:mg|mcg|ml|g|iu|units)\b",
+    r"\b\d+(?:/\d+)?(?:\.\d+)?\s*(?:mcg|mg|ml|iu|g|units?|"
+    r"tablets?|tabs?|capsules?|caps?|sachets?|puffs?|drops?)\b",
     re.IGNORECASE,
 )
 _MEDICATION_FORM = re.compile(
@@ -791,8 +794,11 @@ _MEDICATION_ROUTE = re.compile(
     re.IGNORECASE,
 )
 _MEDICATION_DURATION = re.compile(
-    r"(?:\bx\s*(\d+|one)\s*(weeks?|days?)\b|"
-    r"\bfor\s+(\d+|one)\s+(weeks?|days?)\b|\b(one)\s+(weeks?|days?)\b)",
+    r"\bx\s*(?P<ratio_value>\d+)\s*/\s*(?P<ratio_base>\d+)\b|"
+    r"\bx\s*(?P<x_value>\d+|one)\s*(?P<x_unit>weeks?|days?)\b|"
+    r"\bfor\s+(?P<for_value>\d+|one)\s+(?P<for_unit>weeks?|days?)\b|"
+    r"\b(?P<standalone_value>one)\s+(?P<standalone_unit>weeks?|days?)\b|"
+    r"\b(?:till|until)\s+review\b|\blifelong\b",
     re.IGNORECASE,
 )
 _RUN_ON_MEDICATION_DELIMITER = re.compile(
@@ -858,7 +864,7 @@ def _parse_medication_name(segment_text: str) -> str | None:
         text = re.sub(r"^\s*(?:[-*•]|\d+[.)])\s*", "", text)
         text = _MEDICATION_PREFIX_ACTION.sub("", text)
 
-    dose_match = _MEDICATION_DOSE.search(text)
+    dose_match = _medication_dose_match(text)
     if dose_match:
         name = text[: dose_match.start()].strip(" \t:,-(|")
         name = re.sub(r"\s+(?:to|then)$", "", name, flags=re.IGNORECASE)
@@ -868,7 +874,10 @@ def _parse_medication_name(segment_text: str) -> str | None:
             name,
             flags=re.IGNORECASE,
         )
-        return name or None
+        return name if name and _has_balanced_brackets(name) else None
+
+    if _MEDICATION_DOSE.search(text) is not None:
+        return None
 
     match = _MEDICATION_NAME.match(text)
     return match.group(1) if match else None
@@ -901,15 +910,83 @@ def _table_medication_name(segment: Segment) -> str | None:
     parsed_name = _parse_medication_name(name_cell)
     if parsed_name and (
         _MEDICATION_FORM.match(name_cell) is not None
-        or _MEDICATION_DOSE.search(name_cell) is not None
+        or _medication_dose_match(name_cell) is not None
     ):
         return parsed_name
-    return name_cell or None
+    return name_cell if name_cell and _has_balanced_brackets(name_cell) else None
 
 
 def _parse_medication_dose(segment_text: str) -> str | None:
-    match = _MEDICATION_DOSE.search(segment_text)
-    return _normalize_whitespace(match.group(0)) if match else None
+    match = _medication_dose_match(segment_text)
+    return match.group(0) if match else None
+
+
+def _bracket_stack(text: str) -> list[str] | None:
+    closing_to_opening = {")": "(", "]": "[", "}": "{"}
+    stack: list[str] = []
+    for character in text:
+        if character in "([{":
+            stack.append(character)
+        elif character in closing_to_opening:
+            if not stack or stack.pop() != closing_to_opening[character]:
+                return None
+    return stack
+
+
+def _has_balanced_brackets(text: str) -> bool:
+    stack = _bracket_stack(text)
+    return stack == []
+
+
+def _medication_dose_match(segment_text: str) -> re.Match[str] | None:
+    for match in _MEDICATION_DOSE.finditer(segment_text):
+        if _bracket_stack(segment_text[: match.start()]) == []:
+            return match
+    return None
+
+
+def _parse_medication_duration(segment_text: str) -> tuple[str | None, int | None]:
+    match = _MEDICATION_DURATION.search(segment_text)
+    if match is None:
+        return None, None
+
+    ratio_value = match.group("ratio_value")
+    if ratio_value is not None:
+        value = int(ratio_value)
+        base = int(match.group("ratio_base"))
+        if base == 12:
+            unit = "month"
+            days = value * 30
+        elif base == 52:
+            unit = "week"
+            days = value * 7
+        elif base == 7:
+            if value % 7 == 0:
+                weeks = value // 7
+                unit = "week"
+                value = weeks
+                days = weeks * 7
+            else:
+                unit = "day"
+                days = value
+        else:
+            return match.group(0), None
+        return f"{value} {unit}{'' if value == 1 else 's'}", days
+
+    value_text = (
+        match.group("x_value") or match.group("for_value") or match.group("standalone_value")
+    )
+    unit = match.group("x_unit") or match.group("for_unit") or match.group("standalone_unit")
+    if value_text is not None and unit is not None:
+        value = 1 if value_text.casefold() == "one" else int(value_text)
+        singular_unit = unit.casefold().rstrip("s")
+        days = value * 7 if singular_unit == "week" else value
+        return f"{value} {singular_unit}{'' if value == 1 else 's'}", days
+
+    text = match.group(0).casefold()
+    if text == "lifelong":
+        return "lifelong", None
+    return "till review", None
 
 
 def _normalize_drug_name(value: str) -> str:
@@ -1037,7 +1114,7 @@ def parse_medication_segment(
         return None
 
     form_prefix = _MEDICATION_FORM.match(text)
-    dose_match = _MEDICATION_DOSE.search(text)
+    dose_match = _medication_dose_match(text)
     frequency = _parse_medication_frequency(text)
     route_match = _MEDICATION_ROUTE.search(text)
     name = _parse_medication_name(text)
@@ -1053,17 +1130,8 @@ def parse_medication_segment(
     if form_prefix is None and not in_medication_section and not name[0].isupper():
         return None
 
-    dose = _normalize_whitespace(dose_match.group(0)) if dose_match else None
-    duration_match = _MEDICATION_DURATION.search(text)
-    duration_text = duration_match.group(0) if duration_match else None
-    duration_days = None
-    if duration_match:
-        raw_duration = duration_match.group(1) or duration_match.group(3) or duration_match.group(5)
-        duration_value = 1 if raw_duration.casefold() == "one" else int(raw_duration)
-        duration_unit = (
-            duration_match.group(2) or duration_match.group(4) or duration_match.group(6)
-        ).casefold()
-        duration_days = duration_value * 7 if duration_unit.startswith("week") else duration_value
+    dose = dose_match.group(0) if dose_match else None
+    duration_text, duration_days = _parse_medication_duration(text)
     route = route_match.group(0) if route_match else None
 
     if re.search(r"\bwithout\s+(?:food|meals?)\b|\bon an empty stomach\b", text, re.I):
@@ -1128,7 +1196,7 @@ def scan_medication_lines(
                 matched_reference = _drug_reference_match(name, reference)
                 has_drug_evidence = (
                     _has_dosage_form(text)
-                    or _MEDICATION_DOSE.search(text) is not None
+                    or _medication_dose_match(text) is not None
                     or matched_reference is not None
                 )
                 if rule is not None:
@@ -1157,7 +1225,7 @@ def scan_medication_lines(
             continue
 
         has_form = _has_dosage_form(text)
-        dose_match = _MEDICATION_DOSE.search(text)
+        dose_match = _medication_dose_match(text)
         frequency = _parse_medication_frequency(text)
         route_match = _MEDICATION_ROUTE.search(text)
         name = _parse_medication_name(text)
@@ -1560,9 +1628,7 @@ def _resume_home_medicine_extractions(
             for candidate in segments[index + 1 :]:
                 if _is_heading(candidate):
                     break
-                if not (
-                    _MEDICATION_DOSE.search(candidate.text) or _has_dosage_form(candidate.text)
-                ):
+                if not (_medication_dose_match(candidate.text) or _has_dosage_form(candidate.text)):
                     break
                 source_segments.append(candidate)
                 text_parts.append(_bullet_text(candidate.text))
