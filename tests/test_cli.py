@@ -7,6 +7,7 @@ from medplain import cli, model
 from medplain.model import ModelAttempt
 from medplain.planner import NeedsReview
 from medplain.schema import CarePlan
+from medplain.translate_te import TranslationResults
 
 
 def test_run_debug_prints_raw_ollama_output(tmp_path: Path, monkeypatch, capsys) -> None:
@@ -94,6 +95,9 @@ def test_run_prints_selected_model_and_includes_it_in_plan_json(
     client = SimpleNamespace(
         last_attempt=ModelAttempt("gemini", "gemini-3.5-flash", 2)
     )
+    translations = TranslationResults()
+    translations.model_calls = 4
+    translations.cache_hits = 7
 
     def fake_extract(source: str, *, client, raw_output_callback=None):
         assert source == source_text
@@ -102,14 +106,20 @@ def test_run_prints_selected_model_and_includes_it_in_plan_json(
 
     monkeypatch.setattr(cli, "extract_care_plan", fake_extract)
     monkeypatch.setattr(cli, "create_model_client", lambda: client)
+    monkeypatch.setattr(
+        cli,
+        "translate_plan_items",
+        lambda received_plan, *, client: translations,
+    )
 
-    assert cli.main(["run", str(summary)]) == 0
+    assert cli.main(["run", str(summary), "--lang", "te"]) == 0
     output = capsys.readouterr().out
     assert "model: gemini 3.5-flash key 2" in output
     json_text = output.split("JSON plan\n", maxsplit=1)[1].split(
         "\n\nEnglish render", maxsplit=1
     )[0]
     assert json.loads(json_text)["model"] == "gemini 3.5-flash key 2"
+    assert "Translation model calls: 4; cache hits: 7" in output
 
 
 def test_cli_loads_project_env_for_router_without_overriding_process_env(

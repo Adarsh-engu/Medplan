@@ -50,11 +50,11 @@ def stub_pipeline(monkeypatch, calls: list[object]) -> None:
     plan = StubPlan()
     translations = {"test": TranslationResult("తెలుగు", True, False)}
 
-    def extract(source_text: str) -> StubPlan:
+    def extract(source_text: str, *, client) -> StubPlan:
         calls.append(("extract_care_plan", source_text))
         return plan
 
-    def translate(received_plan: StubPlan) -> dict[str, TranslationResult]:
+    def translate(received_plan: StubPlan, *, client) -> dict[str, TranslationResult]:
         calls.append(("translate_plan_items", received_plan))
         return translations
 
@@ -91,6 +91,7 @@ def stub_pipeline(monkeypatch, calls: list[object]) -> None:
 
     monkeypatch.setattr(web, "extract_care_plan", extract)
     monkeypatch.setattr(web, "translate_plan_items", translate)
+    monkeypatch.setattr(web, "create_model_client", lambda: object())
     monkeypatch.setattr(web, "render_english", english)
     monkeypatch.setattr(web, "render_telugu", telugu)
     monkeypatch.setattr(web, "check_faithfulness", check)
@@ -142,9 +143,10 @@ def test_upload_accepts_txt_file(monkeypatch) -> None:
 
 
 def test_pipeline_exception_is_displayed_in_result_page(monkeypatch) -> None:
-    def fail(source_text: str) -> None:
+    def fail(source_text: str, *, client) -> None:
         raise RuntimeError("local model is unavailable")
 
+    monkeypatch.setattr(web, "create_model_client", lambda: object())
     monkeypatch.setattr(web, "extract_care_plan", fail)
 
     response = TestClient(web.app).post("/", data={"summary_text": "Sample summary."})

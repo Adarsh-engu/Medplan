@@ -19,6 +19,12 @@ _COMPLETION_TIMEOUT = httpx.Timeout(
     write=60.0,
     pool=20.0,
 )
+_TRANSLATION_TIMEOUT = httpx.Timeout(
+    connect=20.0,
+    read=25.0,
+    write=60.0,
+    pool=20.0,
+)
 
 
 @dataclass(frozen=True)
@@ -27,6 +33,7 @@ class Provider:
     api_keys: tuple[str, ...]
     base_url: str
     model: str
+    translation_model: str
 
 
 @dataclass(frozen=True)
@@ -81,11 +88,13 @@ def _providers_from_env() -> tuple[Provider, ...]:
                 "https://generativelanguage.googleapis.com/v1beta/openai/",
             ),
             os.getenv("GEMINI_MODEL", "gemini-3.5-flash"),
+            os.getenv("GEMINI_TRANSLATE_MODEL", "gemini-3.5-flash-lite"),
         ),
         "groq": (
             _comma_separated_keys(os.getenv("GROQ_API_KEY")),
             os.getenv("GROQ_BASE_URL", "https://api.groq.com/openai/v1"),
             os.getenv("GROQ_MODEL", "llama-3.3-70b-versatile"),
+            os.getenv("GROQ_TRANSLATE_MODEL", "llama-3.1-8b-instant"),
         ),
     }
     return tuple(
@@ -108,7 +117,9 @@ class CompletionRouter:
         self.last_attempt = None
         failures: list[str] = []
         request = dict(kwargs)
-        request.pop("model", None)
+        requested_model = request.pop("model", None)
+        model_role = request.pop("model_role", "extraction")
+        requested_timeout = request.pop("timeout", None)
         attempts = [
             (provider, key_index, api_key)
             for provider in self.providers
@@ -128,12 +139,17 @@ class CompletionRouter:
                 base_url=provider.base_url,
                 api_key=api_key,
                 max_retries=0,
-                timeout=_COMPLETION_TIMEOUT,
+                timeout=requested_timeout or _COMPLETION_TIMEOUT,
             )
             try:
+                model_name = (
+                    provider.translation_model
+                    if model_role == "translation"
+                    else provider.model
+                )
                 response = client.chat.completions.create(
-                    model=provider.model,
-                    timeout=_COMPLETION_TIMEOUT,
+                    model=model_name or requested_model or provider.model,
+                    timeout=requested_timeout or _COMPLETION_TIMEOUT,
                     **request,
                 )
             except APIStatusError as error:
@@ -146,7 +162,7 @@ class CompletionRouter:
                     else f"HTTP {status_code} server error"
                 )
                 failures.append(
-                    f"{provider.name} {provider.model} key {key_index}: {reason}"
+                    f"{provider.name} {model_name} key {key_index}: {reason}"
                 )
                 if next_attempt is not None:
                     next_provider, next_key_index, _ = next_attempt
@@ -171,7 +187,7 @@ class CompletionRouter:
                     else "connection error"
                 )
                 failures.append(
-                    f"{provider.name} {provider.model} key {key_index}: {reason}"
+                    f"{provider.name} {model_name} key {key_index}: {reason}"
                 )
                 if next_attempt is not None:
                     next_provider, next_key_index, _ = next_attempt
@@ -187,7 +203,7 @@ class CompletionRouter:
             else:
                 self.last_attempt = ModelAttempt(
                     provider=provider.name,
-                    model=provider.model,
+                    model=model_name,
                     key_index=key_index,
                 )
                 return response

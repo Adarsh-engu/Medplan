@@ -61,14 +61,18 @@ no real patient data.
 ## Telugu rendering
 
 Use `python -m medplain run samples/discharge_001.txt --lang te` to print both
-the English and deterministic Telugu renderings. Add `--translate` to translate
-free-text items one at a time with the configured OpenAI-compatible backend;
-`LLM_TRANSLATE_MODEL` selects the translation model and defaults to `LLM_MODEL`.
-Unsupported medication phrases are shown in brackets and marked `needs_review`.
-Without `--translate`, free-text items show their original source sentence and
-are marked `needs_translation_review`.
+the English and Telugu renderings. Translation uses one JSON-array completion for
+all uncached strings in the plan, with per-string fallback if the batch response
+is malformed. Successful translations are cached in `.cache/translate/`.
+`GEMINI_TRANSLATE_MODEL` defaults to `gemini-3.5-flash-lite` and
+`GROQ_TRANSLATE_MODEL` defaults to `llama-3.1-8b-instant`; set either variable in
+`.env` to override that provider's translation model. Translation requests use
+a 25-second read timeout. Each CLI run reports translation model calls and
+translation-cache hits.
 
-Machine-translated lines are marked `machine translated, please verify`.
+Unsupported or unverified translations fall back to source text and mark the
+Telugu result for review; a machine-translated line is not automatically
+clinically verified.
 
 Every Telugu string must be reviewed by a native speaker before use.
 
@@ -91,6 +95,11 @@ else:
 
 Invalid model output is retried once. If it still fails validation, the planner
 returns `NeedsReview` with the final raw model output.
+
+The CLI and web app use the Gemini/Groq provider router. Configure
+`LLM_PROVIDER_ORDER`, provider API keys, endpoints, and extraction models in
+`.env` using `.env.example` as a template. Provider-specific translation models
+are configurable with `GEMINI_TRANSLATE_MODEL` and `GROQ_TRANSLATE_MODEL`.
 
 ## Web interface
 

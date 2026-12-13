@@ -6,6 +6,7 @@ from pathlib import Path
 from typing import Any
 
 import uvicorn
+from dotenv import load_dotenv
 from fastapi import FastAPI, File, Form, Request, UploadFile
 from fastapi.responses import HTMLResponse, PlainTextResponse, Response
 from fastapi.templating import Jinja2Templates
@@ -13,6 +14,7 @@ from markupsafe import Markup
 from starlette.concurrency import run_in_threadpool
 
 from medplain.check import FaithfulnessReport, check_faithfulness
+from medplain.model import create_model_client
 from medplain.planner import NeedsReview, extract_care_plan
 from medplain.render_english import render_english
 from medplain.render_telugu import render_telugu
@@ -52,7 +54,10 @@ def _highlight_unverified_numbers(
 
 def _run_pipeline(source_text: str) -> dict[str, Any]:
     """Run the same extraction, translation, rendering, and checks as the CLI."""
-    plan = extract_care_plan(source_text)
+    project_root = Path(__file__).resolve().parents[2]
+    load_dotenv(dotenv_path=project_root / ".env", override=False)
+    client = create_model_client()
+    plan = extract_care_plan(source_text, client=client)
     if isinstance(plan, NeedsReview):
         return {
             "needs_review": True,
@@ -60,7 +65,7 @@ def _run_pipeline(source_text: str) -> dict[str, Any]:
             "verdict": "FLAGGED",
         }
 
-    translations = translate_plan_items(plan)
+    translations = translate_plan_items(plan, client=client)
     english_text = render_english(plan, translations)
     english_report = check_faithfulness(plan, english_text, source_text)
     telugu_text = render_telugu(plan, translations)

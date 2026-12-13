@@ -36,6 +36,17 @@ def _configure_env(monkeypatch, *, gemini_keys: str, groq_key: str = "groq-key")
     monkeypatch.setenv("GROQ_MODEL", "llama-test")
 
 
+def test_provider_translation_model_defaults(monkeypatch) -> None:
+    _configure_env(monkeypatch, gemini_keys="gemini-one")
+    monkeypatch.delenv("GEMINI_TRANSLATE_MODEL", raising=False)
+    monkeypatch.delenv("GROQ_TRANSLATE_MODEL", raising=False)
+
+    providers = model._providers_from_env()
+
+    assert providers[0].translation_model == "gemini-3.5-flash-lite"
+    assert providers[1].translation_model == "llama-3.1-8b-instant"
+
+
 def test_second_gemini_key_answers_before_groq_is_tried(monkeypatch) -> None:
     _configure_env(monkeypatch, gemini_keys="gemini-one, gemini-two")
     response = object()
@@ -68,6 +79,36 @@ def test_second_gemini_key_answers_before_groq_is_tried(monkeypatch) -> None:
     )
     assert clients[0].chat.completions.create.call_args.kwargs["timeout"].connect == 20
     assert client.last_attempt.label == "gemini 3.5-flash key 2"
+
+
+def test_translation_uses_provider_specific_model_and_25_second_read_timeout(
+    monkeypatch,
+) -> None:
+    _configure_env(monkeypatch, gemini_keys="gemini-one")
+    monkeypatch.setenv("GEMINI_TRANSLATE_MODEL", "fast-gemini")
+    monkeypatch.setenv("GROQ_TRANSLATE_MODEL", "fast-groq")
+    provider_client = _mock_provider_client(object())
+    created: list[dict[str, object]] = []
+
+    def fake_openai(**kwargs):
+        created.append(kwargs)
+        return provider_client
+
+    monkeypatch.setattr(model, "OpenAI", fake_openai)
+    client = create_model_client()
+
+    client.chat.completions.create(
+        model_role="translation",
+        timeout=httpx.Timeout(connect=20, read=25, write=60, pool=20),
+        messages=[],
+    )
+
+    assert provider_client.chat.completions.create.call_args.kwargs["model"] == (
+        "fast-gemini"
+    )
+    assert provider_client.chat.completions.create.call_args.kwargs["timeout"].read == 25
+    assert created[0]["timeout"].read == 25
+    assert client.last_attempt.label == "gemini fast-gemini key 1"
 
 
 def test_groq_answers_only_after_all_gemini_keys_return_429(monkeypatch) -> None:

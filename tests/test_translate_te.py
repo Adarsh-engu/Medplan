@@ -1,7 +1,11 @@
+import json
 import re
 from types import SimpleNamespace
 from unittest.mock import MagicMock
 
+import pytest
+
+import medplain.translate_te as translation_module
 from medplain.planner import number_segments
 from medplain.translate_te import (
     TranslationResult,
@@ -9,6 +13,15 @@ from medplain.translate_te import (
     translate_plan_items,
     translate_text,
 )
+
+
+@pytest.fixture(autouse=True)
+def isolated_translation_cache(tmp_path, monkeypatch) -> None:
+    monkeypatch.setattr(
+        translation_module,
+        "TRANSLATION_CACHE_DIR",
+        tmp_path / "translation-cache",
+    )
 
 
 def mock_client(*outputs: str) -> MagicMock:
@@ -30,6 +43,8 @@ def test_valid_telugu_translation_passes_guards() -> None:
     assert result == TranslationResult(translated, True, False)
     assert client.chat.completions.create.call_count == 1
     assert client.chat.completions.create.call_args.kwargs["temperature"] == 0
+    assert client.chat.completions.create.call_args.kwargs["model_role"] == "translation"
+    assert client.chat.completions.create.call_args.kwargs["timeout"].read == 25
 
 
 def test_telugu_number_word_satisfies_digit_guard() -> None:
@@ -135,7 +150,7 @@ def test_common_english_words_still_trigger_translation_guard() -> None:
     assert "twice" in failures[0]
 
 
-def test_plan_items_are_sent_in_separate_calls() -> None:
+def test_plan_items_are_sent_as_one_ordered_batch() -> None:
     from medplain.schema import CarePlan
 
     summary = (
@@ -176,28 +191,13 @@ def test_plan_items_are_sent_in_separate_calls() -> None:
         context={"source_text": summary},
     )
     assert segments
-    client = MagicMock()
-
-    def translate_one(**kwargs: object) -> SimpleNamespace:
-        user_content = str(kwargs["messages"][1]["content"])  # type: ignore[index]
-        source_text = user_content.split(
-            "Translate this single care-plan item:\n",
-            1,
-        )[1].split("\n\nThe previous output failed", 1)[0]
-        protected = re.findall(r"⟦KEEP_[A-Z]+⟧", source_text)
-        digits = re.findall(r"\d+", source_text)
-        translated_text = "తెలుగు " + " ".join([*digits, *protected])
-        return SimpleNamespace(
-            choices=[
-                SimpleNamespace(message=SimpleNamespace(content=translated_text))
-            ]
-        )
-
-    client.chat.completions.create.side_effect = translate_one
+    inputs = ["రకం 2", "జాగ్రత్త 2", "తదుపరి 2", "నడక"]
+    client = mock_client(json.dumps(inputs, ensure_ascii=False))
 
     translated = translate_plan_items(plan, client=client)
 
-    assert client.chat.completions.create.call_count == 4
+    assert client.chat.completions.create.call_count == 1
+    assert translated.model_calls == 1
     assert set(translated) == {
         "diagnosis_summary",
         "medication_frequency:0",
@@ -206,6 +206,78 @@ def test_plan_items_are_sent_in_separate_calls() -> None:
         "follow_up:0",
         "lifestyle_advice:0",
     }
+    batch_request = client.chat.completions.create.call_args.kwargs
+    assert batch_request["model_role"] == "translation"
+    assert batch_request["timeout"].read == 25
+    request_items = json.loads(batch_request["messages"][1]["content"].split("\n", 1)[1])
+    assert len(request_items) == 4
+    assert translated["diagnosis_summary"].text == "రకం 2"
+    assert translated["warning:0"].text == "జాగ్రత్త 2"
+    assert translated["follow_up:0"].text == "తదుపరి 2"
+    assert translated["lifestyle_advice:0"].text == "నడక"
+
+
+def test_wrong_length_batch_falls_back_to_per_string_calls() -> None:
+    from medplain.schema import CarePlan
+
+    plan = CarePlan.model_validate(
+        {
+            "diagnosis_summary": {
+                "text": "Stable condition.",
+                "source_quote": "Stable condition.",
+            },
+            "medications": [],
+            "warnings": [
+                {"text": "Patient is stable.", "source_quote": "Patient is stable."}
+            ],
+            "follow_ups": [],
+            "lifestyle_advice": [],
+        },
+        context={"source_text": "Stable condition. Patient is stable."},
+    )
+    client = mock_client("[]", "తెలుగు", "తెలుగు")
+
+    translated = translate_plan_items(plan, client=client)
+
+    assert client.chat.completions.create.call_count == 3
+    assert translated.model_calls == 3
+    assert translated["diagnosis_summary"].text == "తెలుగు"
+    assert translated["warning:0"].text == "తెలుగు"
+
+
+def test_second_run_uses_disk_cache_without_translation_calls() -> None:
+    from medplain.schema import CarePlan
+
+    plan = CarePlan.model_validate(
+        {
+            "diagnosis_summary": {
+                "text": "Stable condition.",
+                "source_quote": "Stable condition.",
+            },
+            "medications": [],
+            "warnings": [
+                {"text": "Patient is stable.", "source_quote": "Patient is stable."}
+            ],
+            "follow_ups": [],
+            "lifestyle_advice": [],
+        },
+        context={"source_text": "Stable condition. Patient is stable."},
+    )
+    batch_client = mock_client(
+        json.dumps(["స్థిరంగా ఉంది.", "రోగి స్థిరంగా ఉన్నారు."], ensure_ascii=False)
+    )
+
+    first_run = translate_plan_items(plan, client=batch_client)
+    second_client = MagicMock()
+    second_run = translate_plan_items(plan, client=second_client)
+
+    assert batch_client.chat.completions.create.call_count == 1
+    assert first_run.model_calls == 1
+    assert first_run.cache_hits == 0
+    assert second_client.chat.completions.create.call_count == 0
+    assert second_run.model_calls == 0
+    assert second_run.cache_hits == 2
+    assert second_run == first_run
 
 
 def test_protected_drug_dose_unit_and_doctor_name_are_masked_and_restored() -> None:
@@ -245,28 +317,31 @@ def test_protected_drug_dose_unit_and_doctor_name_are_masked_and_restored() -> N
     prompts: list[str] = []
     client = MagicMock()
 
-    def translate_one(**kwargs: object) -> SimpleNamespace:
+    def translate_batch(**kwargs: object) -> SimpleNamespace:
         prompt = str(kwargs["messages"][1]["content"])  # type: ignore[index]
-        item = prompt.split("Translate this single care-plan item:\n", 1)[1]
-        prompts.append(item)
-        protected = re.findall(r"⟦KEEP_[A-Z]+⟧", item)
-        if "Type 2 diabetes" in item:
-            output = "రకం 2 మధుమేహం."
-        elif "every morning" in item:
-            output = "ప్రతి ఉదయం"
-        else:
-            output = f"రెండు వారాల్లో {' '.join(protected)} గురించి చెప్పండి."
+        items = json.loads(prompt.split("\n", 1)[1])
+        prompts.extend(items)
+        outputs = []
+        for item in items:
+            protected = re.findall(r"⟦KEEP_[A-Z]+⟧", item)
+            digits = re.findall(r"\d+", item)
+            if "Type 2 diabetes" in item:
+                outputs.append("రకం 2 మధుమేహం.")
+            else:
+                outputs.append("రెండు " + " ".join([*digits, *protected]))
         return SimpleNamespace(
-            choices=[SimpleNamespace(message=SimpleNamespace(content=output))]
+            choices=[
+                SimpleNamespace(message=SimpleNamespace(content=json.dumps(outputs)))
+            ]
         )
 
-    client.chat.completions.create.side_effect = translate_one
+    client.chat.completions.create.side_effect = translate_batch
 
     translations = translate_plan_items(plan, client=client)
     telugu = render_telugu(plan, translations)
-    follow_up_prompt = prompts[-1]
+    follow_up_prompt = next(prompt for prompt in prompts if "in 2 weeks" in prompt)
 
-    assert client.chat.completions.create.call_count == 3
+    assert client.chat.completions.create.call_count == 1
     assert "Lasix" not in follow_up_prompt
     assert "80 mg" not in follow_up_prompt
     assert "Dr. Y" not in follow_up_prompt
@@ -331,24 +406,29 @@ def test_unlisted_medication_phrases_and_all_plan_sections_are_translated() -> N
     client = MagicMock()
     prompts: list[str] = []
 
-    def translate_one(**kwargs: object) -> SimpleNamespace:
+    def translate_batch(**kwargs: object) -> SimpleNamespace:
         user_content = str(kwargs["messages"][1]["content"])  # type: ignore[index]
-        item = user_content.split("Translate this single care-plan item:\n", 1)[1]
-        prompts.append(item)
-        protected = re.findall(r"⟦KEEP_[A-Z]+⟧", item)
-        digits = re.findall(r"\d+", item)
-        output = "తెలుగు " + " ".join([*digits, *protected])
+        items = json.loads(user_content.split("\n", 1)[1])
+        prompts.extend(items)
+        outputs = []
+        for item in items:
+            protected = re.findall(r"⟦KEEP_[A-Z]+⟧", item)
+            digits = re.findall(r"\d+", item)
+            outputs.append("తెలుగు " + " ".join([*digits, *protected]))
         return SimpleNamespace(
-            choices=[SimpleNamespace(message=SimpleNamespace(content=output))]
+            choices=[
+                SimpleNamespace(message=SimpleNamespace(content=json.dumps(outputs)))
+            ]
         )
 
-    client.chat.completions.create.side_effect = translate_one
+    client.chat.completions.create.side_effect = translate_batch
 
     translations = translate_plan_items(plan, client=client)
     telugu = render_telugu(plan, translations)
     prompted_items = "\n".join(prompts)
 
-    assert client.chat.completions.create.call_count == 11
+    assert client.chat.completions.create.call_count == 1
+    assert translations.model_calls == 1
     for phrase in (
         "every four to six hours as needed",
         "subcu",

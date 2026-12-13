@@ -62,6 +62,7 @@ def main(argv: list[str] | None = None) -> int:
         print("\nEnglish render")
         print("(unavailable: no validated care plan)")
         print("FLAGGED (needs review; no validated plan to check)")
+        print("Translation model calls: 0; cache hits: 0")
         return 1
 
     plan_data = result.model_dump()
@@ -97,6 +98,11 @@ def main(argv: list[str] | None = None) -> int:
         _print_report(telugu_report)
         reports_verified = reports_verified and telugu_report.verified
 
+    print(
+        "Translation model calls: "
+        f"{getattr(translations, 'model_calls', 0)}; "
+        f"cache hits: {getattr(translations, 'cache_hits', 0)}"
+    )
     return 0 if reports_verified else 1
 
 

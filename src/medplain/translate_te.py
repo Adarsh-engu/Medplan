@@ -1,24 +1,40 @@
-"""Guarded, per-item Telugu translation using an OpenAI-compatible LLM."""
+"""Guarded, batched and cached Telugu translation using an OpenAI-compatible LLM."""
 
+import hashlib
+import json
 import os
 import re
 import sys
 from collections import Counter
 from collections.abc import Mapping
 from dataclasses import dataclass
+from pathlib import Path
+from typing import Callable
 
 from openai import OpenAI
 
+from medplain.model import _TRANSLATION_TIMEOUT, CompletionRouter, create_model_client
 from medplain.schema import CarePlan
 from medplain.telugu_terms import food_phrase, lookup_telugu_phrase
 
-SYSTEM_PROMPT = """Translate this one care-plan item into simple everyday spoken Telugu
+SYSTEM_PROMPT = """Translate this care-plan item into simple everyday spoken Telugu
 (వ్యవహారిక భాష) for a patient's family. Use short sentences and no literary Telugu.
 Text between protected-token brackets must be copied exactly; translate all other English words.
 Keep every number, medicine name, dose, unit, and doctor name exactly as written. Do not add,
 remove, or soften anything. If a warning says to seek urgent care, say it just as strongly.
 Output only Telugu text and protected tokens.
 """
+_BATCH_SYSTEM_PROMPT = """Translate each item into simple everyday spoken Telugu (వ్యవహారిక భాష)
+for a patient's family. Keep every number, medicine name, dose, unit, and doctor name exactly as
+written. Text between protected-token brackets must be copied exactly; translate all other English
+words. Do not add, remove, or soften anything. If a warning says to seek urgent care, say it just
+as strongly. Return only a JSON array of translated strings, with exactly the same length and
+order as the input. No markdown or explanation.
+"""
+
+TRANSLATION_CACHE_DIR = Path(__file__).resolve().parents[2] / ".cache" / "translate"
+TRANSLATION_LANGUAGE = "te"
+_BATCH_PROMPT = "Translate each JSON array item in order:\n"
 
 _DIGITS = re.compile(r"\d+")
 _LATIN_WORDS = re.compile(r"[A-Za-z0-9]+(?:['’][A-Za-z0-9]+)*")
@@ -82,6 +98,21 @@ class TranslationResult:
     machine_translated: bool
     needs_translation_review: bool
     review_reason: str | None = None
+
+
+class TranslationResults(dict[str, TranslationResult]):
+    """Translation mapping annotated with this summary's model/cache counts."""
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.model_calls = 0
+        self.cache_hits = 0
+
+
+@dataclass(frozen=True)
+class _TranslationJob:
+    key: str
+    phrase: str
 
 
 def translation_key(item_type: str, index: int | None = None) -> str:
@@ -229,46 +260,94 @@ def _protected_word_set(terms: set[str] | frozenset[str]) -> set[str]:
     }
 
 
-def _glossary_result(phrase: str) -> TranslationResult | None:
-    translated = lookup_telugu_phrase(phrase)
-    if translated is None:
+def _cache_path(source_text: str, language_code: str = TRANSLATION_LANGUAGE) -> Path:
+    digest = hashlib.sha256(
+        f"{language_code}\0{source_text}".encode("utf-8")
+    ).hexdigest()
+    return TRANSLATION_CACHE_DIR / f"{digest}.json"
+
+
+def _read_cached_translation(source_text: str) -> TranslationResult | None:
+    path = _cache_path(source_text)
+    try:
+        cached = json.loads(path.read_text(encoding="utf-8"))
+    except FileNotFoundError:
         return None
-    return TranslationResult(translated, False, False)
+    except json.JSONDecodeError:
+        return None
+
+    if not isinstance(cached, dict):
+        return None
+    text = cached.get("text")
+    machine_translated = cached.get("machine_translated")
+    if not isinstance(text, str) or not isinstance(machine_translated, bool):
+        return None
+    return TranslationResult(text, machine_translated, False)
 
 
-def translate_text(
+def _write_cached_translation(source_text: str, result: TranslationResult) -> None:
+    path = _cache_path(source_text)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(
+        json.dumps(
+            {
+                "text": result.text,
+                "machine_translated": result.machine_translated,
+            },
+            ensure_ascii=False,
+        ),
+        encoding="utf-8",
+    )
+
+
+def _translation_request_options(
+    client: OpenAI | CompletionRouter,
+) -> dict[str, object]:
+    options: dict[str, object] = {"timeout": _TRANSLATION_TIMEOUT}
+    if isinstance(client, OpenAI):
+        options["model"] = os.getenv("LLM_TRANSLATE_MODEL") or os.getenv(
+            "LLM_MODEL",
+            "llama3.1:8b",
+        )
+    else:
+        options["model_role"] = "translation"
+    return options
+
+
+def _translate_one(
     source_text: str,
     *,
-    keep_words: set[str] | frozenset[str] | None = None,
-    protected_terms: set[str] | frozenset[str] | None = None,
-    client: OpenAI | None = None,
+    keep_words: set[str] | frozenset[str],
+    client: OpenAI | CompletionRouter,
+    on_model_call: Callable[[], None] | None = None,
 ) -> TranslationResult:
-    """Translate a single source sentence, retrying once if a guard check fails."""
-    if client is None:
-        client = OpenAI(
-            base_url=os.getenv("LLM_BASE_URL", "http://localhost:11434/v1"),
-            api_key=os.getenv("LLM_API_KEY") or os.getenv("OPENAI_API_KEY") or "ollama",
-        )
-
-    model = os.getenv("LLM_TRANSLATE_MODEL") or os.getenv("LLM_MODEL", "llama3.1:8b")
-    all_protected_terms = set(protected_terms or set())
-    all_protected_terms.update(keep_words or set())
+    all_protected_terms = set(keep_words)
     masked_source, replacements = _mask_protected_terms(
         source_text,
         all_protected_terms,
     )
     guard_keep_words = _protected_word_set(all_protected_terms)
     guard_keep_words.update(_protected_word_set(set(replacements.values())))
-    user_prompt = f"Translate this single care-plan item:\n{masked_source}"
-
-    last_failures: list[str] = []
-    content = ""
+    failures: list[str] = []
+    restored_content = ""
     for attempt in range(2):
+        if on_model_call is not None:
+            on_model_call()
         response = client.chat.completions.create(
-            model=model,
+            **_translation_request_options(client),
             messages=[
                 {"role": "system", "content": SYSTEM_PROMPT},
-                {"role": "user", "content": user_prompt},
+                {
+                    "role": "user",
+                    "content": f"Translate this single care-plan item:\n{masked_source}"
+                    + (
+                        "\n\nThe previous output failed these checks: "
+                        f"{'; '.join(failures)}. Correct those exact problems and output only "
+                        "the Telugu text."
+                        if failures
+                        else ""
+                    ),
+                },
             ],
             temperature=0,
         )
@@ -281,25 +360,45 @@ def translate_text(
         )
         if not failures:
             return TranslationResult(restored_content.strip(), True, False)
-        last_failures = failures
-        if attempt == 0:
-            user_prompt += (
-                "\n\nThe previous output failed these checks: "
-                f"{'; '.join(failures)}. Correct those exact problems and output only "
-                "the Telugu text."
-            )
 
     print(
-        "Telugu translation guard failed after retry: " + "; ".join(last_failures),
+        "Telugu translation guard failed after retry: " + "; ".join(failures),
         file=sys.stderr,
     )
-    restored_content, _ = _restore_protected_terms(content, replacements)
     print(f"Last model output: {restored_content}", file=sys.stderr)
     return TranslationResult(
         source_text,
         False,
         True,
-        review_reason="; ".join(last_failures),
+        review_reason="; ".join(failures),
+    )
+
+
+def _glossary_result(phrase: str) -> TranslationResult | None:
+    translated = lookup_telugu_phrase(phrase)
+    if translated is None:
+        return None
+    return TranslationResult(translated, False, False)
+
+
+def translate_text(
+    source_text: str,
+    *,
+    keep_words: set[str] | frozenset[str] | None = None,
+    protected_terms: set[str] | frozenset[str] | None = None,
+    client: OpenAI | CompletionRouter | None = None,
+    on_model_call: Callable[[], None] | None = None,
+) -> TranslationResult:
+    """Translate a single source sentence, retrying once if a guard check fails."""
+    if client is None:
+        client = create_model_client()
+    all_protected_terms = set(protected_terms or set())
+    all_protected_terms.update(keep_words or set())
+    return _translate_one(
+        source_text,
+        keep_words=all_protected_terms,
+        client=client,
+        on_model_call=on_model_call,
     )
 
 
@@ -307,9 +406,11 @@ def translate_plan_items(
     plan: CarePlan,
     *,
     keep_words: set[str] | frozenset[str] | None = None,
-    client: OpenAI | None = None,
-) -> dict[str, TranslationResult]:
-    """Translate each free-text plan item in its own LLM call."""
+    client: OpenAI | CompletionRouter | None = None,
+) -> TranslationResults:
+    """Translate all uncached plan items in one batch, with guarded fallbacks."""
+    if client is None:
+        client = create_model_client()
     protected_terms = {
         term
         for term in [
@@ -319,31 +420,20 @@ def translate_plan_items(
         ]
         if term
     }
+    translated = TranslationResults()
+    jobs: list[_TranslationJob] = []
 
     def translate_item(item_type: str, phrase: str, index: int | None = None) -> None:
-        key = translation_key(item_type, index)
-        translated[key] = translate_text(
-            phrase,
-            keep_words=protected_terms,
-            protected_terms=protected_terms,
-            client=client,
-        )
+        jobs.append(_TranslationJob(translation_key(item_type, index), phrase))
 
     def translate_component(item_type: str, phrase: str, index: int) -> None:
-        key = translation_key(item_type, index)
         glossary = _glossary_result(phrase)
-        translated[key] = (
-            glossary
-            if glossary is not None
-            else translate_text(
-                phrase,
-                keep_words=protected_terms,
-                protected_terms=protected_terms,
-                client=client,
-            )
-        )
+        key = translation_key(item_type, index)
+        if glossary is not None:
+            translated[key] = glossary
+        else:
+            jobs.append(_TranslationJob(key, phrase))
 
-    translated: dict[str, TranslationResult] = {}
     translate_item("diagnosis_summary", plan.diagnosis_summary.text)
 
     for index, medication in enumerate(plan.medications):
@@ -395,4 +485,98 @@ def translate_plan_items(
         translate_item("diet", diet.source_quote, index)
     for index, condition in enumerate(plan.condition_on_discharge):
         translate_item("condition_on_discharge", condition.source_quote, index)
+
+    jobs_by_source: dict[str, list[_TranslationJob]] = {}
+    for job in jobs:
+        jobs_by_source.setdefault(job.phrase, []).append(job)
+
+    pending_sources: list[str] = []
+    for phrase, source_jobs in jobs_by_source.items():
+        cached = _read_cached_translation(phrase)
+        if cached is None:
+            pending_sources.append(phrase)
+            continue
+        translated.cache_hits += 1
+        for job in source_jobs:
+            translated[job.key] = cached
+
+    def record_model_call() -> None:
+        translated.model_calls += 1
+
+    def cache_and_assign(phrase: str, result: TranslationResult) -> None:
+        if not result.needs_translation_review:
+            _write_cached_translation(phrase, result)
+        for job in jobs_by_source[phrase]:
+            translated[job.key] = result
+
+    if pending_sources:
+        masked_sources = [
+            _mask_protected_terms(phrase, protected_terms)
+            for phrase in pending_sources
+        ]
+        record_model_call()
+        response = client.chat.completions.create(
+            **_translation_request_options(client),
+            messages=[
+                {"role": "system", "content": _BATCH_SYSTEM_PROMPT},
+                {
+                    "role": "user",
+                    "content": _BATCH_PROMPT
+                    + json.dumps(
+                        [masked for masked, _ in masked_sources],
+                        ensure_ascii=False,
+                    ),
+                },
+            ],
+            temperature=0,
+        )
+        content = response.choices[0].message.content or ""
+        try:
+            batch_outputs = json.loads(content) if isinstance(content, str) else None
+        except (json.JSONDecodeError, TypeError):
+            batch_outputs = None
+        if (
+            not isinstance(batch_outputs, list)
+            or len(batch_outputs) != len(pending_sources)
+            or any(not isinstance(output, str) for output in batch_outputs)
+        ):
+            batch_outputs = None
+
+        if batch_outputs is None:
+            for phrase in pending_sources:
+                result = translate_text(
+                    phrase,
+                    keep_words=protected_terms,
+                    protected_terms=protected_terms,
+                    client=client,
+                    on_model_call=record_model_call,
+                )
+                cache_and_assign(phrase, result)
+        else:
+            for phrase, output, (_, replacements) in zip(
+                pending_sources,
+                batch_outputs,
+                masked_sources,
+                strict=True,
+            ):
+                restored, token_failures = _restore_protected_terms(output, replacements)
+                guard_keep_words = _protected_word_set(protected_terms)
+                guard_keep_words.update(_protected_word_set(set(replacements.values())))
+                failures = token_failures + _translation_failures(
+                    phrase,
+                    restored,
+                    guard_keep_words,
+                )
+                result = (
+                    TranslationResult(restored.strip(), True, False)
+                    if not failures
+                    else translate_text(
+                        phrase,
+                        keep_words=protected_terms,
+                        protected_terms=protected_terms,
+                        client=client,
+                        on_model_call=record_model_call,
+                    )
+                )
+                cache_and_assign(phrase, result)
     return translated

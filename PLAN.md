@@ -69,7 +69,7 @@ Open `http://127.0.0.1:8000`. The app accepts pasted summary text or a `.txt` up
 |   |-- render_telugu.py         # Telugu render with protected terms and whole-item fallbacks
 |   |-- render_utils.py          # Removes segment citations from patient-facing output only
 |   |-- telugu_terms.py          # Supported fixed Telugu phrase lookups
-|   |-- translate_te.py          # Per-item Telugu translation, masking, guards, review reasons
+|   |-- translate_te.py          # Batched/cached Telugu translation, masking, guards, review reasons
 |   |-- cli.py                   # `run` command, dotenv loading, pipeline output and verdicts
 |   |-- web.py                   # FastAPI routes and pipeline orchestration
 |   `-- templates/index.html     # Single-page Jinja2 web UI
@@ -92,7 +92,8 @@ Open `http://127.0.0.1:8000`. The app accepts pasted summary text or a `.txt` up
 - Never infer clinical advice. Preserve source evidence and segment IDs in the plan/provenance, but strip segment citations from every patient-facing render.
 - Translation must preserve protected medication names, doses, units, and doctor names. A failed translation is a review condition; do not embed review markers or partial English inside a translated patient sentence.
 - Only common English stoplist words/phrases indicate untranslated text; arbitrary Latin names and all-caps facility codes are allowed.
-- The model router retries 429s, 5xx, timeouts, and connection failures across configured keys/providers. Non-429 4xx errors (including 404/model-not-found) must fail immediately. Completion timeouts are 20 seconds to connect and 60 seconds to read; SDK retries are disabled.
+- The model router retries 429s, 5xx, timeouts, and connection failures across configured keys/providers. Non-429 4xx errors (including 404/model-not-found) must fail immediately. Extraction timeouts are 20 seconds to connect and 60 seconds to read; translation reads time out after 25 seconds; SDK retries are disabled.
+- Telugu translations are batched as ordered JSON arrays, validated per item, and fall back to per-string translation only for malformed batches or failed item guards. Successful outputs are cached under `.cache/translate/` by language and exact source text.
 - Keep `.env` local and untracked. `.env.example` contains placeholders only. Samples must remain synthetic and contain no real patient data.
 
 ## Status
@@ -102,21 +103,22 @@ Open `http://127.0.0.1:8000`. The app accepts pasted summary text or a `.txt` up
 - Python package scaffold, schemas, synthetic samples, CLI, web UI, renderers, and pytest/Ruff setup.
 - Deterministic medication parsing/backfill and labelled-section mapping; missing medication candidates and required sections affect review status.
 - Ordered Gemini/Groq provider and key failover, explicit request timeouts, attempt diagnostics, and CLI loading of project-root `.env` without overriding process environment.
-- Telugu translation, protected clinical terms, common-English guard, review-aware verdicts, and citation stripping in both patient renders.
+- Telugu translation batching, disk caching, provider-specific fast translation models, protected clinical terms, common-English guard, review-aware verdicts, and citation stripping in both patient renders.
+- CLI and web use the same provider router; web loads project-root `.env` before pipeline execution. CLI reports translation call and cache-hit counts.
 - Faithfulness comparison recognizes the listed medical forms (for example `hypothyroid`/`hypothyroidism`) while still rejecting unrelated invented words.
-- Last validation after these changes: `python -m pytest -q` passed 78 tests; `ruff check .` and `git diff --check` passed.
+- Last validation before the current batching/cache work: `python -m pytest -q` passed 78 tests; `ruff check .` and `git diff --check` passed.
 
 ### In progress
 
 - The working tree contains uncommitted implementation changes. Preserve them; inspect `git status --short` before editing or staging.
-- `README.md` predates recent model and Telugu changes. It still describes Ollama as the CLI default, documents old translation behavior, and does not explain the current provider/key configuration.
-- The CLI constructs the Gemini/Groq router, but `web.py` currently calls extraction/translation without passing that router. Those paths use the direct OpenAI-compatible client settings instead. Also, dotenv loading currently occurs in CLI startup, not web startup.
+- `README.md` has been updated for translation batching and provider-specific models, but the Python API section still documents direct Ollama/OpenAI-compatible use separately from the CLI/web provider router.
+- Current test suite and Ruff need a final run after translation batching/cache changes.
 
 ### Next
 
-1. Decide and implement a consistent model-client/configuration path for CLI and web; ensure `.env` loading behavior for web is intentional and tested.
-2. Update `README.md` and `.env.example` to document the actual provider settings and current `--lang te` behavior. Include any direct-client variables only if those paths remain supported.
-3. Run the full tests and Ruff after any changes, then review the diff carefully before staging. Do not stage `.env` or unrelated local artifacts.
+1. Complete test/lint validation and review the current changes; do not stage `.env` or unrelated local artifacts.
+2. Inspect the ignored organiser pack and gold examples before implementing the submission adapter; do not commit organiser data.
+3. Implement the command that writes `submission/H2_predictions.jsonl`, validate exactly one valid JSON object per each of the 300 test IDs with the organiser evaluator, then produce the required fresh-clone submission layout.
 
 
 - This project is our entry for Zenith 2K26 problem HC-02. The organiser pack is in data/H2_Discharge_Summary_to_Care_Plan/ and must never be committed; data/, .env and .cache/ stay in .gitignore.
