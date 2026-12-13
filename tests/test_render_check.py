@@ -83,6 +83,34 @@ def test_checker_verifies_rendered_facts() -> None:
     assert report.unused_segments == ()
 
 
+def test_checker_accepts_common_medical_word_forms_but_rejects_invented_words() -> None:
+    source = f"{SOURCE_TEXT} Patient is hypothyroid."
+    plan = make_plan()
+    advice = plan.lifestyle_advice[0].model_copy(
+        update={"text": "hypothyroidism", "source_quote": "Patient is hypothyroid."}
+    )
+    faithful_plan = plan.model_copy(update={"lifestyle_advice": [advice]})
+
+    faithful_report = check_faithfulness(
+        faithful_plan,
+        render_english(faithful_plan),
+        source,
+    )
+
+    assert faithful_report.verified
+
+    invented_advice = advice.model_copy(update={"text": "hyperthyroidism"})
+    invented_plan = plan.model_copy(update={"lifestyle_advice": [invented_advice]})
+    invented_report = check_faithfulness(
+        invented_plan,
+        render_english(invented_plan),
+        source,
+    )
+
+    assert not invented_report.verified
+    assert "hyperthyroidism" in invented_report.unverified_tokens
+
+
 def test_duration_uses_for_and_visit_timing_is_not_duplicated() -> None:
     plan = make_plan()
     medications = list(plan.medications)

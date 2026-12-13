@@ -16,7 +16,10 @@ from medplain.check import FaithfulnessReport, check_faithfulness
 from medplain.planner import NeedsReview, extract_care_plan
 from medplain.render_english import render_english
 from medplain.render_telugu import render_telugu
-from medplain.translate_te import translate_plan_items
+from medplain.translate_te import (
+    translate_plan_items,
+    translation_review_reasons,
+)
 
 app = FastAPI(title="medplain")
 templates = Jinja2Templates(directory=str(Path(__file__).parent / "templates"))
@@ -66,10 +69,9 @@ def _run_pipeline(source_text: str) -> dict[str, Any]:
         telugu_text,
         source_text,
         check_text_fields=False,
+        translation_review_reasons=translation_review_reasons(translations),
     )
     verified = english_report.verified and telugu_report.verified
-    if "needs_review" in telugu_text or "needs_translation_review" in telugu_text:
-        verified = False
     needs_review = english_report.needs_review or telugu_report.needs_review
 
     return {
@@ -79,6 +81,8 @@ def _run_pipeline(source_text: str) -> dict[str, Any]:
         "telugu_html": _highlight_unverified_numbers(telugu_text, telugu_report),
         "english_coverage": english_report.coverage_summary,
         "telugu_coverage": telugu_report.coverage_summary,
+        "telugu_status": "NEEDS REVIEW" if telugu_report.needs_review else telugu_report.status,
+        "telugu_why": "; ".join(telugu_report.translation_review_reasons),
         "verdict": (
             "NEEDS REVIEW"
             if needs_review

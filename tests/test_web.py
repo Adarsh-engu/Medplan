@@ -9,6 +9,7 @@ from fastapi.testclient import TestClient
 
 from medplain import web
 from medplain.check import FaithfulnessReport
+from medplain.translate_te import TranslationResult
 
 
 def test_unverified_numbers_are_highlighted_safely() -> None:
@@ -47,17 +48,20 @@ def verified_report() -> FaithfulnessReport:
 
 def stub_pipeline(monkeypatch, calls: list[object]) -> None:
     plan = StubPlan()
-    translations = {"test": "test"}
+    translations = {"test": TranslationResult("తెలుగు", True, False)}
 
     def extract(source_text: str) -> StubPlan:
         calls.append(("extract_care_plan", source_text))
         return plan
 
-    def translate(received_plan: StubPlan) -> dict[str, str]:
+    def translate(received_plan: StubPlan) -> dict[str, TranslationResult]:
         calls.append(("translate_plan_items", received_plan))
         return translations
 
-    def english(received_plan: StubPlan, received_translations: dict[str, str]) -> str:
+    def english(
+        received_plan: StubPlan,
+        received_translations: dict[str, TranslationResult],
+    ) -> str:
         calls.append(("render_english", received_plan, received_translations))
         return "Metformin 500 mg"
 
@@ -67,11 +71,21 @@ def stub_pipeline(monkeypatch, calls: list[object]) -> None:
         source_text: str,
         *,
         check_text_fields: bool = True,
+        translation_review_reasons: tuple[str, ...] = (),
     ) -> FaithfulnessReport:
         calls.append(("check_faithfulness", rendered, check_text_fields))
-        return verified_report()
+        report = verified_report()
+        return FaithfulnessReport(
+            **{
+                **report.__dict__,
+                "translation_review_reasons": translation_review_reasons,
+            }
+        )
 
-    def telugu(received_plan: StubPlan, received_translations: dict[str, str]) -> str:
+    def telugu(
+        received_plan: StubPlan,
+        received_translations: dict[str, TranslationResult],
+    ) -> str:
         calls.append(("render_telugu", received_plan, received_translations))
         return "Metformin 500 mg మందు"
 

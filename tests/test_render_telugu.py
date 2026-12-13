@@ -5,7 +5,11 @@ from medplain.check import check_faithfulness
 from medplain.render_english import render_english
 from medplain.render_telugu import render_telugu
 from medplain.schema import CarePlan
-from medplain.translate_te import TranslationResult
+from medplain.telugu_terms import TELUGU_TERMS
+from medplain.translate_te import (
+    TranslationResult,
+    translation_review_reasons,
+)
 
 
 def sample_text() -> str:
@@ -89,34 +93,32 @@ def discharge_plan() -> CarePlan:
 
 def test_telugu_renderer_matches_discharge_sample_golden_output() -> None:
     assert render_telugu(discharge_plan()) == (
+        "- Type 2 diabetes mellitus, newly diagnosed, with hyperglycemia.\n"
         "మీ మందులు\n"
         "- Metformin 500 mg: రోజుకు రెండు సార్లు, భోజనంతో తీసుకోండి.\n"
         "- Amlodipine 5 mg: రోజుకు ఒకసారి తీసుకోండి.\n"
         "\nజాగ్రత్తగా ఉండండి\n"
-        "- మూల వాక్యం: Call your clinician for persistent vomiting or unusually "
-        "high home blood sugar. (needs_translation_review)\n"
-        "- మూల వాక్యం: Seek urgent care for chest pain or difficulty breathing. "
-        "(needs_translation_review)\n"
+        "- Call your clinician for persistent vomiting or unusually high home blood sugar.\n"
+        "- Seek urgent care for chest pain or difficulty breathing.\n"
         "\nతదుపరి సందర్శన\n"
-        "- మూల వాక్యం: See your primary care clinician in 2 weeks to review "
-        "blood sugar readings and\nmedications. (needs_translation_review)\n"
+        "- See your primary care clinician in 2 weeks to review blood sugar readings and\n"
+        "medications.\n"
         "\nరోజువారీ అలవాట్లు\n"
-        "- మూల వాక్యం: Choose balanced meals, limit sugary drinks, and take a short "
-        "walk most days as\ntolerated. (needs_translation_review)\n"
-        "- మూల వాక్యం: Drink water regularly. (needs_translation_review)"
+        "- Choose balanced meals, limit sugary drinks, and take a short walk most days as\n"
+        "tolerated.\n"
+        "- Drink water regularly."
     )
 
 
-def test_unknown_frequency_is_bracketed_and_flagged_for_review() -> None:
-    plan = discharge_plan()
-    medications = list(plan.medications)
-    medications[0] = medications[0].model_copy(update={"frequency": "every morning"})
-    plan = plan.model_copy(update={"medications": medications})
+def test_unknown_frequency_falls_back_to_whole_english_item() -> None:
+    plan, _ = _untranslated_medication_plan()
 
     rendered = render_telugu(plan)
 
-    assert "[every morning]" in rendered
-    assert "(needs_review)" in rendered
+    assert "- Lasix 80 mg every morning." in rendered
+    assert "Lasix 80 mg: [every morning]" not in rendered
+    assert "needs_review" not in rendered
+    assert "needs_translation_review" not in rendered
 
 
 def test_telugu_render_keeps_same_numbers_as_english_and_passes_number_check() -> None:
@@ -148,22 +150,129 @@ def test_empty_telugu_sections_are_omitted_without_placeholders() -> None:
     assert "రోజువారీ అలవాట్లు" not in rendered
 
 
-def test_machine_translated_items_are_marked_in_english_and_telugu() -> None:
+def test_review_markers_are_not_rendered_in_patient_lines() -> None:
     plan = discharge_plan()
     translations = {
-        "diagnosis_summary": TranslationResult("Type 2 diabetes Telugu.", True, True),
-        "warning:0": TranslationResult("Call your clinician Telugu.", True, True),
-        "warning:1": TranslationResult("Seek urgent care Telugu.", True, True),
-        "follow_up:0": TranslationResult("See your clinician Telugu.", True, True),
-        "lifestyle_advice:0": TranslationResult("Choose balanced meals Telugu.", True, True),
-        "lifestyle_advice:1": TranslationResult("Drink water Telugu.", True, True),
+        "diagnosis_summary": TranslationResult("టైప్ 2 మధుమేహం.", True, False),
+        "warning:0": TranslationResult("వాంతులు ఆగకపోతే వైద్యుడిని కలవండి.", True, False),
+        "warning:1": TranslationResult("ఛాతీ నొప్పి వస్తే వెంటనే ఆసుపత్రికి వెళ్లండి.", True, False),
+        "follow_up:0": TranslationResult("రెండు వారాల్లో వైద్యుడిని కలవండి.", True, False),
+        "lifestyle_advice:0": TranslationResult("సమతుల్యమైన భోజనం తినండి.", True, False),
+        "lifestyle_advice:1": TranslationResult("నీళ్లు తాగుతూ ఉండండి.", True, False),
     }
 
     telugu = render_telugu(plan, translations)
     english = render_english(plan, translations)
 
-    assert "మీ ఆరోగ్యం: Type 2 diabetes Telugu. (machine translated, please verify)" in telugu
-    assert telugu.count("(machine translated, please verify)") == 6
-    assert english.count("(machine translated, please verify)") == 6
+    assert "మీ ఆరోగ్యం: టైప్ 2 మధుమేహం." in telugu
+    assert "machine translated" not in telugu
+    assert "needs_translation_review" not in telugu
+    assert "needs_review" not in telugu
+    assert "machine translated" not in english
+    assert "needs_translation_review" not in english
     assert "Metformin 500 mg:" in telugu
     assert "Metformin: Take 500 mg twice daily with food." in english
+
+
+def test_segment_citations_stay_in_plan_but_not_patient_renders() -> None:
+    plan = discharge_plan()
+    diagnosis = plan.diagnosis_summary.model_copy(
+        update={"text": "Type 2 diabetes mellitus [S1, S2, S3]."}
+    )
+    plan = plan.model_copy(update={"diagnosis_summary": diagnosis})
+    translations = {
+        "diagnosis_summary": TranslationResult(
+            "టైప్ 2 మధుమేహం [S1, S2, S3].",
+            True,
+            False,
+        )
+    }
+
+    english = render_english(plan, translations)
+    telugu = render_telugu(plan, translations)
+    citation = re.compile(r"\[\s*S\d+(?:\s*,\s*S\d+)*\s*\]")
+
+    assert "[S1, S2, S3]" in plan.diagnosis_summary.text
+    assert citation.search(english) is None
+    assert citation.search(telugu) is None
+
+
+def _untranslated_medication_plan() -> tuple[CarePlan, str]:
+    source = "Type 2 diabetes.\nLasix 80 mg every morning."
+    plan = CarePlan.model_validate(
+        {
+            "diagnosis_summary": {
+                "text": "Type 2 diabetes.",
+                "source_quote": "Type 2 diabetes.",
+            },
+            "medications": [
+                {
+                    "name": "Lasix",
+                    "dose": "80 mg",
+                    "frequency": "every morning",
+                    "source_quote": "Lasix 80 mg every morning.",
+                }
+            ],
+            "warnings": [],
+            "follow_ups": [],
+            "lifestyle_advice": [],
+        },
+        context={"source_text": source},
+    )
+    return plan, source
+
+
+def test_untranslated_frequency_means_needs_review_not_verified() -> None:
+    plan, source = _untranslated_medication_plan()
+    translations = {
+        "diagnosis_summary": TranslationResult("టైప్ 2 మధుమేహం.", True, False),
+        "medication_frequency:0": TranslationResult(
+            "every morning",
+            False,
+            True,
+            review_reason="untranslated English words: every, morning",
+        ),
+    }
+
+    telugu = render_telugu(plan, translations)
+    report = check_faithfulness(
+        plan,
+        telugu,
+        source,
+        check_text_fields=False,
+        translation_review_reasons=translation_review_reasons(translations),
+    )
+
+    assert report.status == "NEEDS REVIEW"
+    assert not report.verified
+    assert "- Lasix 80 mg every morning." in telugu
+    assert all(
+        "needs_review" not in line and "needs_translation_review" not in line
+        for line in telugu.splitlines()
+    )
+
+
+def test_fully_translated_telugu_is_verified_and_protects_drug_and_dose(
+    monkeypatch,
+) -> None:
+    plan, source = _untranslated_medication_plan()
+    monkeypatch.setitem(TELUGU_TERMS, "lasix", "లాసిక్స్")
+    translations = {
+        "diagnosis_summary": TranslationResult("టైప్ 2 మధుమేహం.", True, False),
+        "medication_frequency:0": TranslationResult("ప్రతి ఉదయం", True, False),
+    }
+
+    telugu = render_telugu(plan, translations)
+    report = check_faithfulness(
+        plan,
+        telugu,
+        source,
+        check_text_fields=False,
+        translation_review_reasons=translation_review_reasons(translations),
+    )
+
+    assert report.status == "VERIFIED"
+    assert report.verified
+    assert "Lasix" in telugu
+    assert "80 mg" in telugu
+    assert "లాసిక్స్" not in telugu

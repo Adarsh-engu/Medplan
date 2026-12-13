@@ -27,6 +27,19 @@ _NUMBER_WORDS = {
     "11": "eleven",
     "12": "twelve",
 }
+_TOKEN = re.compile(r"[A-Za-z0-9]+")
+_MEDICAL_STEM_EQUIVALENTS = {
+    "hypothyroid": "hypothyroid",
+    "hypothyroidism": "hypothyroid",
+    "breathless": "breathless",
+    "breathlessness": "breathless",
+    "swell": "swell",
+    "swelling": "swell",
+    "vomit": "vomit",
+    "vomiting": "vomit",
+    "bleed": "bleed",
+    "bleeding": "bleed",
+}
 
 
 @dataclass(frozen=True)
@@ -39,6 +52,7 @@ class FaithfulnessReport:
     unused_segments: tuple[Segment, ...]
     unused_safety_segments: tuple[Segment, ...]
     missing_required_sections: tuple[str, ...] = ()
+    translation_review_reasons: tuple[str, ...] = ()
 
     @property
     def verified(self) -> bool:
@@ -46,11 +60,12 @@ class FaithfulnessReport:
             not self.unverified_tokens
             and not self.unused_safety_segments
             and not self.missing_required_sections
+            and not self.translation_review_reasons
         )
 
     @property
     def needs_review(self) -> bool:
-        return bool(self.missing_required_sections)
+        return bool(self.missing_required_sections or self.translation_review_reasons)
 
     @property
     def coverage_summary(self) -> str:
@@ -60,6 +75,8 @@ class FaithfulnessReport:
     def status(self) -> str:
         if self.verified:
             return "VERIFIED"
+        if self.translation_review_reasons:
+            return "NEEDS REVIEW"
         if self.needs_review:
             missing = ", ".join(self.missing_required_sections)
             return f"NEEDS REVIEW (required content missing: {missing})"
@@ -77,6 +94,19 @@ def _normalize(value: str) -> str:
     return " ".join(value.casefold().split())
 
 
+def _word_stem(token: str) -> str:
+    normalized = token.casefold()
+    return _MEDICAL_STEM_EQUIVALENTS.get(normalized, normalized)
+
+
+def _matches_source(value: str, source_quote: str) -> bool:
+    if _normalize(value) in _normalize(source_quote):
+        return True
+    value_stems = [_word_stem(token) for token in _TOKEN.findall(value)]
+    source_stems = {_word_stem(token) for token in _TOKEN.findall(source_quote)}
+    return bool(value_stems) and all(stem in source_stems for stem in value_stems)
+
+
 def _contains_number(number: str, text: str) -> bool:
     if re.search(rf"(?<!\d){re.escape(number)}(?!\d)", text) is not None:
         return True
@@ -90,13 +120,14 @@ def check_faithfulness(
     source_text: str,
     *,
     check_text_fields: bool = True,
+    translation_review_reasons: tuple[str, ...] = (),
 ) -> FaithfulnessReport:
     """Check rendered facts and report source-segment coverage and unused safety text."""
     unverified: list[str] = []
     normalized_render = _normalize(rendered_text)
 
     def verify(value: str | None, source_quote: str) -> None:
-        if value and _normalize(value) not in _normalize(source_quote) and value not in unverified:
+        if value and not _matches_source(value, source_quote) and value not in unverified:
             unverified.append(value)
 
     for medication in plan.medications:
@@ -223,4 +254,5 @@ def check_faithfulness(
         unused_segments=unused_segments,
         unused_safety_segments=unused_safety_segments,
         missing_required_sections=tuple(missing_required),
+        translation_review_reasons=translation_review_reasons,
     )

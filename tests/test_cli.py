@@ -1,7 +1,12 @@
+import json
 from pathlib import Path
+from types import SimpleNamespace
+from unittest.mock import MagicMock
 
-from medplain import cli
+from medplain import cli, model
+from medplain.model import ModelAttempt
 from medplain.planner import NeedsReview
+from medplain.schema import CarePlan
 
 
 def test_run_debug_prints_raw_ollama_output(tmp_path: Path, monkeypatch, capsys) -> None:
@@ -9,8 +14,9 @@ def test_run_debug_prints_raw_ollama_output(tmp_path: Path, monkeypatch, capsys)
     summary.write_text("Synthetic summary", encoding="utf-8")
     raw_output = "  {not json}\n"
 
-    def fake_extract(source_text: str, *, raw_output_callback=None):
+    def fake_extract(source_text: str, *, client, raw_output_callback=None):
         assert source_text == "Synthetic summary"
+        assert client is not None
         assert raw_output_callback is not None
         raw_output_callback(raw_output)
         return NeedsReview(
@@ -20,6 +26,11 @@ def test_run_debug_prints_raw_ollama_output(tmp_path: Path, monkeypatch, capsys)
         )
 
     monkeypatch.setattr(cli, "extract_care_plan", fake_extract)
+    monkeypatch.setattr(
+        cli,
+        "create_model_client",
+        lambda: SimpleNamespace(last_attempt=None),
+    )
 
     assert cli.main(["run", str(summary), "--debug"]) == 1
     output = capsys.readouterr().out
@@ -32,7 +43,8 @@ def test_run_without_debug_does_not_print_raw_ollama_header(
     summary = tmp_path / "summary.txt"
     summary.write_text("Synthetic summary", encoding="utf-8")
 
-    def fake_extract(source_text: str, *, raw_output_callback=None):
+    def fake_extract(source_text: str, *, client, raw_output_callback=None):
+        assert client is not None
         assert raw_output_callback is None
         return NeedsReview(
             needs_review=True,
@@ -41,8 +53,122 @@ def test_run_without_debug_does_not_print_raw_ollama_header(
         )
 
     monkeypatch.setattr(cli, "extract_care_plan", fake_extract)
+    monkeypatch.setattr(
+        cli,
+        "create_model_client",
+        lambda: SimpleNamespace(last_attempt=None),
+    )
 
     assert cli.main(["run", str(summary)]) == 1
     output = capsys.readouterr().out
     assert "RAW OLLAMA STRING" not in output
     assert "existing needs-review output" in output
+
+
+def test_run_prints_selected_model_and_includes_it_in_plan_json(
+    tmp_path: Path, monkeypatch, capsys
+) -> None:
+    summary = tmp_path / "summary.txt"
+    source_text = "Type 2 diabetes.\nTab Metformin 500 mg twice daily."
+    summary.write_text(source_text, encoding="utf-8")
+    plan = CarePlan.model_validate(
+        {
+            "diagnosis_summary": {
+                "text": "Type 2 diabetes.",
+                "source_quote": "Type 2 diabetes.",
+            },
+            "medications": [
+                {
+                    "name": "Metformin",
+                    "dose": "500 mg",
+                    "frequency": "twice daily",
+                    "source_quote": "Tab Metformin 500 mg twice daily.",
+                }
+            ],
+            "warnings": [],
+            "follow_ups": [],
+            "lifestyle_advice": [],
+        },
+        context={"source_text": source_text},
+    )
+    client = SimpleNamespace(
+        last_attempt=ModelAttempt("gemini", "gemini-3.5-flash", 2)
+    )
+
+    def fake_extract(source: str, *, client, raw_output_callback=None):
+        assert source == source_text
+        assert raw_output_callback is None
+        return plan
+
+    monkeypatch.setattr(cli, "extract_care_plan", fake_extract)
+    monkeypatch.setattr(cli, "create_model_client", lambda: client)
+
+    assert cli.main(["run", str(summary)]) == 0
+    output = capsys.readouterr().out
+    assert "model: gemini 3.5-flash key 2" in output
+    json_text = output.split("JSON plan\n", maxsplit=1)[1].split(
+        "\n\nEnglish render", maxsplit=1
+    )[0]
+    assert json.loads(json_text)["model"] == "gemini 3.5-flash key 2"
+
+
+def test_cli_loads_project_env_for_router_without_overriding_process_env(
+    tmp_path: Path, monkeypatch, capsys
+) -> None:
+    summary = tmp_path / "summary.txt"
+    summary.write_text("Synthetic summary", encoding="utf-8")
+    (tmp_path / ".env").write_text(
+        "LLM_PROVIDER_ORDER=gemini\n"
+        "GEMINI_API_KEYS=dotenv-gemini-key\n"
+        "GEMINI_BASE_URL=https://dotenv.example/v1\n"
+        "GEMINI_MODEL=dotenv-model\n",
+        encoding="utf-8",
+    )
+    monkeypatch.setattr(cli, "PROJECT_ROOT", tmp_path)
+    for name in (
+        "GEMINI_API_KEYS",
+        "GEMINI_BASE_URL",
+        "GEMINI_MODEL",
+        "GROQ_API_KEY",
+        "GROQ_BASE_URL",
+        "GROQ_MODEL",
+        "LLM_PROVIDER_ORDER",
+    ):
+        monkeypatch.delenv(name, raising=False)
+    monkeypatch.setenv("GEMINI_MODEL", "process-model")
+
+    provider_client = MagicMock()
+    provider_client.chat.completions.create.return_value = object()
+    created: list[dict[str, object]] = []
+
+    def fake_openai(**kwargs):
+        created.append(kwargs)
+        return provider_client
+
+    monkeypatch.setattr(model, "OpenAI", fake_openai)
+
+    def fake_extract(source_text: str, *, client, raw_output_callback=None):
+        assert source_text == "Synthetic summary"
+        client.chat.completions.create(model="caller-model", messages=[])
+        return NeedsReview(
+            needs_review=True,
+            raw_model_output="raw output",
+            reason="invalid summary",
+        )
+
+    monkeypatch.setattr(cli, "extract_care_plan", fake_extract)
+
+    assert cli.main(["run", str(summary)]) == 1
+    assert len(created) == 1
+    assert created[0]["base_url"] == "https://dotenv.example/v1"
+    assert created[0]["api_key"] == "dotenv-gemini-key"
+    assert created[0]["max_retries"] == 0
+    assert created[0]["timeout"].connect == 20
+    assert created[0]["timeout"].read == 60
+    assert provider_client.chat.completions.create.call_args.kwargs["model"] == (
+        "process-model"
+    )
+    assert (
+        provider_client.chat.completions.create.call_args.kwargs["timeout"].read == 60
+    )
+    assert "model: gemini process-model key 1" in capsys.readouterr().out

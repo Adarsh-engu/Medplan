@@ -1,17 +1,27 @@
 """Command-line entry point for care-plan extraction and verification."""
 
 import argparse
+import json
 import sys
 from pathlib import Path
 
+from dotenv import load_dotenv
+
 from medplain.check import FaithfulnessReport, check_faithfulness
+from medplain.model import ModelUnavailableError, create_model_client
 from medplain.planner import NeedsReview, extract_care_plan
 from medplain.render_english import render_english
 from medplain.render_telugu import render_telugu
-from medplain.translate_te import translate_plan_items
+from medplain.translate_te import (
+    translate_plan_items,
+    translation_review_reasons,
+)
+
+PROJECT_ROOT = Path(__file__).resolve().parents[2]
 
 
 def main(argv: list[str] | None = None) -> int:
+    load_dotenv(dotenv_path=PROJECT_ROOT / ".env", override=False)
     if hasattr(sys.stdout, "reconfigure"):
         sys.stdout.reconfigure(encoding="utf-8")
 
@@ -27,13 +37,23 @@ def main(argv: list[str] | None = None) -> int:
         parser.error("--translate requires --lang te")
 
     source_text = args.summary.read_text(encoding="utf-8")
-    if args.debug:
-        result = extract_care_plan(
-            source_text,
-            raw_output_callback=_print_raw_ollama_string,
-        )
-    else:
-        result = extract_care_plan(source_text)
+    client = create_model_client()
+    try:
+        if args.debug:
+            result = extract_care_plan(
+                source_text,
+                client=client,
+                raw_output_callback=_print_raw_ollama_string,
+            )
+        else:
+            result = extract_care_plan(source_text, client=client)
+    except ModelUnavailableError as error:
+        print(str(error), file=sys.stderr)
+        return 1
+    model_attempt = client.last_attempt
+    model_label = model_attempt.label if model_attempt is not None else None
+    if model_label is not None:
+        print(f"model: {model_label}")
     print("JSON plan")
     if isinstance(result, NeedsReview):
         print("(unavailable: planner output needs review)")
@@ -44,8 +64,18 @@ def main(argv: list[str] | None = None) -> int:
         print("FLAGGED (needs review; no validated plan to check)")
         return 1
 
-    print(result.model_dump_json(indent=2))
-    translations = translate_plan_items(result) if args.translate else None
+    plan_data = result.model_dump()
+    plan_data["model"] = model_label
+    print(json.dumps(plan_data, ensure_ascii=False, indent=2))
+    try:
+        translations = (
+            translate_plan_items(result, client=client)
+            if args.lang == "te"
+            else None
+        )
+    except ModelUnavailableError as error:
+        print(str(error), file=sys.stderr)
+        return 1
     english_render = render_english(result, translations)
     english_report = check_faithfulness(result, english_render, source_text)
     print("\nEnglish render")
@@ -60,13 +90,12 @@ def main(argv: list[str] | None = None) -> int:
             telugu_render,
             source_text,
             check_text_fields=False,
+            translation_review_reasons=translation_review_reasons(translations),
         )
         print("\nTelugu render")
         print(telugu_render)
         _print_report(telugu_report)
         reports_verified = reports_verified and telugu_report.verified
-        if "needs_review" in telugu_render or "needs_translation_review" in telugu_render:
-            reports_verified = False
 
     return 0 if reports_verified else 1
 
@@ -80,6 +109,8 @@ def _print_report(report: FaithfulnessReport) -> None:
     else:
         print("(none)")
     print(report.status)
+    if report.translation_review_reasons:
+        print("Why: " + "; ".join(report.translation_review_reasons))
 
 
 def _print_raw_ollama_string(raw_output: str) -> None:

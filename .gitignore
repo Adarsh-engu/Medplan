@@ -4,3 +4,5 @@ __pycache__/
 .venv/
 out.txt
 src/medplain.egg-info/
+data/
+.cache/

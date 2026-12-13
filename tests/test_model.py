@@ -1,0 +1,229 @@
+from typing import Any
+from unittest.mock import MagicMock
+
+import httpx
+import pytest
+from openai import APIStatusError, APITimeoutError
+
+from medplain import model
+from medplain.model import ModelUnavailableError, create_model_client
+
+
+def _status_error(status_code: int) -> APIStatusError:
+    request = httpx.Request("POST", "https://provider.test/v1/chat/completions")
+    response = httpx.Response(status_code, request=request)
+    return APIStatusError(
+        f"HTTP {status_code}",
+        response=response,
+        body=None,
+    )
+
+
+def _mock_provider_client(result: Any) -> MagicMock:
+    client = MagicMock()
+    if isinstance(result, BaseException):
+        client.chat.completions.create.side_effect = result
+    else:
+        client.chat.completions.create.return_value = result
+    return client
+
+
+def _configure_env(monkeypatch, *, gemini_keys: str, groq_key: str = "groq-key") -> None:
+    monkeypatch.setenv("GEMINI_API_KEYS", gemini_keys)
+    monkeypatch.setenv("GROQ_API_KEY", groq_key)
+    monkeypatch.setenv("LLM_PROVIDER_ORDER", "gemini,groq")
+    monkeypatch.setenv("GEMINI_MODEL", "gemini-3.5-flash")
+    monkeypatch.setenv("GROQ_MODEL", "llama-test")
+
+
+def test_second_gemini_key_answers_before_groq_is_tried(monkeypatch) -> None:
+    _configure_env(monkeypatch, gemini_keys="gemini-one, gemini-two")
+    response = object()
+    clients = [
+        _mock_provider_client(_status_error(429)),
+        _mock_provider_client(response),
+    ]
+    created: list[dict[str, object]] = []
+
+    def fake_openai(**kwargs):
+        created.append(kwargs)
+        return clients[len(created) - 1]
+
+    monkeypatch.setattr(model, "OpenAI", fake_openai)
+    client = create_model_client()
+
+    result = client.chat.completions.create(
+        model="caller-model",
+        messages=[{"role": "user", "content": "test"}],
+    )
+
+    assert result is response
+    assert [entry["api_key"] for entry in created] == ["gemini-one", "gemini-two"]
+    assert len(created) == 2
+    assert created[0]["max_retries"] == 0
+    assert created[0]["timeout"].connect == 20
+    assert created[0]["timeout"].read == 60
+    assert clients[0].chat.completions.create.call_args.kwargs["model"] == (
+        "gemini-3.5-flash"
+    )
+    assert clients[0].chat.completions.create.call_args.kwargs["timeout"].connect == 20
+    assert client.last_attempt.label == "gemini 3.5-flash key 2"
+
+
+def test_groq_answers_only_after_all_gemini_keys_return_429(monkeypatch) -> None:
+    _configure_env(monkeypatch, gemini_keys="gemini-one,gemini-two")
+    response = object()
+    clients = [
+        _mock_provider_client(_status_error(429)),
+        _mock_provider_client(_status_error(429)),
+        _mock_provider_client(response),
+    ]
+    created: list[dict[str, object]] = []
+
+    def fake_openai(**kwargs):
+        created.append(kwargs)
+        return clients[len(created) - 1]
+
+    monkeypatch.setattr(model, "OpenAI", fake_openai)
+    client = create_model_client()
+
+    result = client.chat.completions.create(
+        model="caller-model",
+        messages=[{"role": "user", "content": "test"}],
+    )
+
+    assert result is response
+    assert [entry["api_key"] for entry in created] == [
+        "gemini-one",
+        "gemini-two",
+        "groq-key",
+    ]
+    assert client.last_attempt.label == "groq llama-test key 1"
+
+
+def test_bad_request_does_not_fail_over(monkeypatch) -> None:
+    _configure_env(monkeypatch, gemini_keys="gemini-one,gemini-two")
+    clients = [
+        _mock_provider_client(_status_error(400)),
+        _mock_provider_client(object()),
+    ]
+    created: list[dict[str, object]] = []
+
+    def fake_openai(**kwargs):
+        created.append(kwargs)
+        return clients[len(created) - 1]
+
+    monkeypatch.setattr(model, "OpenAI", fake_openai)
+    client = create_model_client()
+
+    with pytest.raises(APIStatusError) as error:
+        client.chat.completions.create(
+            model="caller-model",
+            messages=[{"role": "user", "content": "test"}],
+        )
+
+    assert error.value.status_code == 400
+    assert [entry["api_key"] for entry in created] == ["gemini-one"]
+    assert client.last_attempt is None
+
+
+def test_not_found_does_not_fail_over(monkeypatch) -> None:
+    _configure_env(monkeypatch, gemini_keys="gemini-one,gemini-two")
+    clients = [
+        _mock_provider_client(_status_error(404)),
+        _mock_provider_client(object()),
+    ]
+    created: list[dict[str, object]] = []
+
+    def fake_openai(**kwargs):
+        created.append(kwargs)
+        return clients[len(created) - 1]
+
+    monkeypatch.setattr(model, "OpenAI", fake_openai)
+    client = create_model_client()
+
+    with pytest.raises(APIStatusError) as error:
+        client.chat.completions.create(
+            model="caller-model",
+            messages=[{"role": "user", "content": "test"}],
+        )
+
+    assert error.value.status_code == 404
+    assert [entry["api_key"] for entry in created] == ["gemini-one"]
+    assert client.last_attempt is None
+
+
+def test_provider_timeout_fails_over_to_fallback(monkeypatch, capsys) -> None:
+    _configure_env(monkeypatch, gemini_keys="gemini-one")
+    response = object()
+    request = httpx.Request("POST", "https://provider.test/v1/chat/completions")
+    clients = [
+        _mock_provider_client(APITimeoutError(request=request)),
+        _mock_provider_client(response),
+    ]
+    created: list[dict[str, object]] = []
+
+    def fake_openai(**kwargs):
+        created.append(kwargs)
+        return clients[len(created) - 1]
+
+    monkeypatch.setattr(model, "OpenAI", fake_openai)
+    client = create_model_client()
+
+    result = client.chat.completions.create(messages=[])
+
+    assert result is response
+    assert [entry["api_key"] for entry in created] == ["gemini-one", "groq-key"]
+    assert client.last_attempt.label == "groq llama-test key 1"
+    captured = capsys.readouterr()
+    assert "gemini key 1: timeout, trying groq key 1" in captured.out
+    assert captured.err == ""
+
+
+@pytest.mark.parametrize("failure", [TimeoutError("timed out"), ConnectionError("offline")])
+def test_timeout_and_connection_errors_fail_over_to_next_key(monkeypatch, failure) -> None:
+    _configure_env(monkeypatch, gemini_keys="gemini-one,gemini-two")
+    response = object()
+    clients = [
+        _mock_provider_client(failure),
+        _mock_provider_client(response),
+    ]
+    created: list[dict[str, object]] = []
+
+    def fake_openai(**kwargs):
+        created.append(kwargs)
+        return clients[len(created) - 1]
+
+    monkeypatch.setattr(model, "OpenAI", fake_openai)
+    client = create_model_client()
+
+    assert client.chat.completions.create(messages=[]) is response
+    assert [entry["api_key"] for entry in created] == ["gemini-one", "gemini-two"]
+
+
+def test_exhausted_attempts_are_reported_one_per_line(monkeypatch) -> None:
+    _configure_env(monkeypatch, gemini_keys="gemini-one,gemini-two")
+    clients = [
+        _mock_provider_client(_status_error(429)),
+        _mock_provider_client(_status_error(503)),
+        _mock_provider_client(_status_error(502)),
+    ]
+    created: list[dict[str, object]] = []
+
+    def fake_openai(**kwargs):
+        created.append(kwargs)
+        return clients[len(created) - 1]
+
+    monkeypatch.setattr(model, "OpenAI", fake_openai)
+    client = create_model_client()
+
+    with pytest.raises(ModelUnavailableError) as error:
+        client.chat.completions.create(
+            model="caller-model",
+            messages=[{"role": "user", "content": "test"}],
+        )
+
+    assert len(error.value.failures) == 3
+    assert "gemini gemini-3.5-flash key 1: 429 rate limited" in str(error.value)
+    assert "gemini gemini-3.5-flash key 2: HTTP 503 server error" in str(error.value)
+    assert "groq llama-test key 1: HTTP 502 server error" in str(error.value)

@@ -2,8 +2,9 @@
 
 from collections.abc import Mapping
 
+from medplain.render_utils import strip_segment_citations
 from medplain.schema import CarePlan
-from medplain.translate_te import TranslationResult, translation_key
+from medplain.translate_te import TranslationResult
 
 
 def _sentence(text: str) -> str:
@@ -54,75 +55,47 @@ def render_english(
     if translations is not None:
         sections.insert(
             0,
-            f"Diagnosis: {plan.diagnosis_summary.text}"
-            f"{_translation_marker(translations, translation_key('diagnosis_summary'))}",
+            f"Diagnosis: {plan.diagnosis_summary.text}",
         )
 
     if plan.instructions:
         sections.append("\nInstructions")
         sections.extend(
-            f"- {_sentence(instruction.text)}"
-            f"{_translation_marker(translations, translation_key('instruction', index))}"
-            for index, instruction in enumerate(plan.instructions)
+            f"- {_sentence(instruction.text)}" for instruction in plan.instructions
         )
 
     patient_warnings = [warning for warning in plan.warnings if not warning.diagnostic]
     if patient_warnings:
         sections.append("\nWatch out for")
         sections.extend(
-            f"- {_sentence(warning.text)}"
-            f"{_translation_marker(translations, translation_key('warning', index))}"
-            for index, warning in enumerate(patient_warnings)
+            f"- {_sentence(warning.text)}" for warning in patient_warnings
         )
 
     if plan.follow_ups:
         sections.append("\nYour next visit")
         for index, follow_up in enumerate(plan.follow_ups):
             instruction = _sentence(follow_up.instruction)
-            marker = _translation_marker(
-                translations, translation_key("follow_up", index)
-            )
             normalized_instruction = " ".join(follow_up.instruction.casefold().split())
             normalized_when = " ".join((follow_up.when or "").casefold().split())
             if follow_up.when and normalized_when not in normalized_instruction:
                 when = follow_up.when[0].upper() + follow_up.when[1:]
-                sections.append(f"- {when}: {instruction}{marker}")
+                sections.append(f"- {when}: {instruction}")
             else:
-                sections.append(f"- {instruction}{marker}")
+                sections.append(f"- {instruction}")
 
     if plan.lifestyle_advice or plan.diet:
         sections.append("\nDaily habits")
         sections.extend(
-            f"- Diet: {_sentence(diet.text)}"
-            f"{_translation_marker(translations, translation_key('diet', index))}"
-            for index, diet in enumerate(plan.diet)
+            f"- Diet: {_sentence(diet.text)}" for diet in plan.diet
         )
         sections.extend(
-            f"- {_sentence(advice.text)}"
-            f"{_translation_marker(translations, translation_key('lifestyle_advice', index))}"
-            for index, advice in enumerate(plan.lifestyle_advice)
+            f"- {_sentence(advice.text)}" for advice in plan.lifestyle_advice
         )
 
     if plan.condition_on_discharge:
         sections.append("\nCondition on discharge")
         sections.extend(
-            f"- {_sentence(condition.text)}"
-            f"{_translation_marker(translations, translation_key('condition_on_discharge', index))}"
-            for index, condition in enumerate(plan.condition_on_discharge)
+            f"- {_sentence(condition.text)}" for condition in plan.condition_on_discharge
         )
 
-    return "\n".join(sections)
-
-
-def _translation_marker(
-    translations: Mapping[str, TranslationResult] | None,
-    key: str,
-) -> str:
-    if translations is None or key not in translations:
-        return ""
-    result = translations[key]
-    if result.machine_translated:
-        return " (machine translated, please verify)"
-    if result.needs_translation_review:
-        return " (needs_translation_review)"
-    return ""
+    return strip_segment_citations("\n".join(sections))

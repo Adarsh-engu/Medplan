@@ -56,6 +56,8 @@
     }
     .verified { background: #e5f5ec; color: #17613a; }
     .flagged { background: #fff0e8; color: #922f18; }
+    .language-status { margin: 0 0 8px; font-size: .92rem; font-weight: 700; }
+    .review-why { margin: 0 0 12px; color: #922f18; font-size: .92rem; }
     .error { margin-top: 24px; padding: 16px; color: #922f18; }
     .panels { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 16px; }
     .panel { min-width: 0; padding: 18px; }
@@ -115,6 +117,12 @@
         </section>
         <section class="panel">
           <h2>తెలుగు</h2>
+          <p class="language-status {{ 'verified' if result.telugu_status == 'VERIFIED' else 'flagged' }}">
+            {{ result.telugu_status }}
+          </p>
+          {% if result.telugu_why %}
+          <p class="review-why">Why: {{ result.telugu_why }}</p>
+          {% endif %}
           <pre>{{ result.telugu_html }}</pre>
           <p class="coverage">{{ result.telugu_coverage }}</p>
         </section>
