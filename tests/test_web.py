@@ -15,7 +15,7 @@ from medplain.model import ModelAttempt
 from medplain.planner import NeedsReview
 from medplain.web import Panel, RunResult, app, highlight
 
-COVERAGE = "Coverage: 8/22 source segments used"
+COVERAGE = "Coverage: 8/12 instruction-bearing source segments used"
 
 
 def _panel(title: str, lang: str, body: str) -> Panel:
@@ -29,6 +29,7 @@ def _panel(title: str, lang: str, body: str) -> Panel:
         unverified_tokens=[],
         unused_safety=[],
         unused_segments=[],
+        clinical_history_segments=[],
     )
 
 
@@ -68,6 +69,18 @@ def test_run_renders_english_and_telugu(monkeypatch):
     assert "Metformin: Take 500 mg twice daily." in response.text
     assert "మీ మందులు" in response.text
     assert COVERAGE in response.text
+
+
+def test_clinical_history_disclosure_remains_expandable(monkeypatch):
+    result = _result()
+    result.panels[0].clinical_history_segments = ["S1: fictional history"]
+    monkeypatch.setattr(web, "run_pipeline", lambda source_text, translate: result)
+
+    response = _post(TestClient(app))
+
+    assert response.status_code == 200
+    assert "Clinical history, not shown (1 segment)" in response.text
+    assert "<details>" in response.text
 
 
 def test_run_accepts_a_pasted_summary_with_no_file(monkeypatch):
@@ -110,9 +123,7 @@ def test_run_route_uses_provider_router_and_never_reads_legacy_base_url(
     monkeypatch,
     tmp_path: Path,
 ):
-    router = SimpleNamespace(
-        last_attempt=ModelAttempt("gemini", "gemini-3.5-flash", 1)
-    )
+    router = SimpleNamespace(last_attempt=ModelAttempt("gemini", "gemini-3.5-flash", 1))
     dotenv_calls: list[tuple[Path, bool]] = []
     monkeypatch.setattr(web, "PROJECT_ROOT", tmp_path)
     monkeypatch.setattr(

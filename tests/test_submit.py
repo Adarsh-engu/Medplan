@@ -43,17 +43,11 @@ def plan_for(summary: str) -> CarePlan:
                 }
             ],
             "lifestyle_advice": [],
-            "instructions": [
-                {"text": "Walk daily.", "source_quote": "Walk daily."}
-            ],
+            "instructions": [{"text": "Walk daily.", "source_quote": "Walk daily."}],
             "condition_on_discharge": [],
             "diet": [{"text": "Regular.", "source_quote": "Regular."}],
-            "stop_medicines": [
-                {"text": "Aspirin 81 mg", "source_quote": "Aspirin 81 mg"}
-            ],
-            "wound_care": [
-                {"text": "Keep dressing dry.", "source_quote": "Keep dressing dry."}
-            ],
+            "stop_medicines": [{"text": "Aspirin 81 mg", "source_quote": "Aspirin 81 mg"}],
+            "wound_care": [{"text": "Keep dressing dry.", "source_quote": "Keep dressing dry."}],
             "other_advice": [
                 {"text": "Keep a daily record.", "source_quote": "Keep a daily record."}
             ],
@@ -165,11 +159,7 @@ def test_checker_reports_malformed_and_duplicated_ids(
     prediction = submit._minimal_prediction("H2S-001")
     path = tmp_path / "predictions.jsonl"
     path.write_text(
-        "{malformed}\n"
-        + json.dumps(prediction)
-        + "\n"
-        + json.dumps(prediction)
-        + "\n",
+        "{malformed}\n" + json.dumps(prediction) + "\n" + json.dumps(prediction) + "\n",
         encoding="utf-8",
     )
 
@@ -260,13 +250,16 @@ def test_resume_preserves_existing_lines_and_obeys_limit_and_sleep(
     )
     destination.write_text(first_line + "\n", encoding="utf-8")
 
-    assert submit.export_submission(
-        "dev",
-        destination,
-        resume=True,
-        limit=1,
-        sleep_seconds=0.25,
-    ) == 0
+    assert (
+        submit.export_submission(
+            "dev",
+            destination,
+            resume=True,
+            limit=1,
+            sleep_seconds=0.25,
+        )
+        == 0
+    )
 
     lines = destination.read_text(encoding="utf-8").splitlines()
     assert lines[0] == first_line
@@ -277,11 +270,14 @@ def test_resume_preserves_existing_lines_and_obeys_limit_and_sleep(
     assert processed == ["H2S-002"]
     assert delays == []
 
-    assert submit.export_submission(
-        "dev",
-        destination,
-        resume=True,
-    ) == 0
+    assert (
+        submit.export_submission(
+            "dev",
+            destination,
+            resume=True,
+        )
+        == 0
+    )
 
     lines = destination.read_text(encoding="utf-8").splitlines()
     written_ids = [json.loads(line)["summary_id"] for line in lines]
@@ -308,12 +304,15 @@ def test_resume_sleeps_between_processed_summaries(
     delays: list[float] = []
     monkeypatch.setattr(submit.time, "sleep", delays.append)
 
-    assert submit.export_submission(
-        "dev",
-        tmp_path / "predictions.jsonl",
-        limit=2,
-        sleep_seconds=0.5,
-    ) == 0
+    assert (
+        submit.export_submission(
+            "dev",
+            tmp_path / "predictions.jsonl",
+            limit=2,
+            sleep_seconds=0.5,
+        )
+        == 0
+    )
 
     assert delays == [0.5]
 

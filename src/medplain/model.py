@@ -100,10 +100,7 @@ def _providers_from_env() -> tuple[Provider, ...]:
             os.getenv("GROQ_TRANSLATE_MODEL", "llama-3.1-8b-instant"),
         ),
     }
-    return tuple(
-        Provider(name, *provider_settings[name])
-        for name in provider_order
-    )
+    return tuple(Provider(name, *provider_settings[name]) for name in provider_order)
 
 
 class CompletionRouter:
@@ -112,9 +109,7 @@ class CompletionRouter:
     def __init__(self, providers: tuple[Provider, ...]) -> None:
         self.providers = providers
         self.last_attempt: ModelAttempt | None = None
-        self.chat = SimpleNamespace(
-            completions=SimpleNamespace(create=self.create)
-        )
+        self.chat = SimpleNamespace(completions=SimpleNamespace(create=self.create))
 
     def create(self, **kwargs: Any) -> Any:
         self.last_attempt = None
@@ -130,9 +125,7 @@ class CompletionRouter:
 
             provider_failure: tuple[int, str] | None = None
             model_name = (
-                provider.translation_model
-                if model_role == "translation"
-                else provider.model
+                provider.translation_model if model_role == "translation" else provider.model
             )
             for retry_index in range(len(_RETRY_BACKOFF_SECONDS) + 1):
                 key_index = retry_index % len(provider.api_keys) + 1
@@ -158,9 +151,7 @@ class CompletionRouter:
                         if 500 <= status_code < 600
                         else f"HTTP {status_code}"
                     )
-                    failures.append(
-                        f"{provider.name} {model_name} key {key_index}: {reason}"
-                    )
+                    failures.append(f"{provider.name} {model_name} key {key_index}: {reason}")
                     provider_failure = (key_index, reason)
                     if status_code in _IMMEDIATE_FAILOVER_STATUSES:
                         break
@@ -168,10 +159,7 @@ class CompletionRouter:
                         raise
                     if retry_index < len(_RETRY_BACKOFF_SECONDS):
                         delay = _RETRY_BACKOFF_SECONDS[retry_index]
-                        print(
-                            f"{provider.name} key {key_index}: {reason}, "
-                            f"retrying in {delay}s"
-                        )
+                        print(f"{provider.name} key {key_index}: {reason}, retrying in {delay}s")
                         time.sleep(delay)
                 except (
                     APITimeoutError,
@@ -184,14 +172,11 @@ class CompletionRouter:
                         if isinstance(error, (APITimeoutError, TimeoutError))
                         else "connection error"
                     )
-                    failures.append(
-                        f"{provider.name} {model_name} key {key_index}: {reason}"
-                    )
+                    failures.append(f"{provider.name} {model_name} key {key_index}: {reason}")
                     provider_failure = (key_index, reason)
                     if key_index < len(provider.api_keys):
                         print(
-                            f"{provider.name} key {key_index}: {reason}, "
-                            f"trying key {key_index + 1}"
+                            f"{provider.name} key {key_index}: {reason}, trying key {key_index + 1}"
                         )
                         continue
                     break

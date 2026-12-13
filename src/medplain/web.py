@@ -53,6 +53,7 @@ class Panel:
     unverified_tokens: list[str]
     unused_safety: list[str]
     unused_segments: list[str]
+    clinical_history_segments: list[str]
 
 
 @dataclass
@@ -131,7 +132,12 @@ def _panel(title: str, lang: str, text: str, report: FaithfulnessReport) -> Pane
         coverage=report.coverage_summary,
         unverified_tokens=list(report.unverified_tokens),
         unused_safety=safety,
-        unused_segments=[f"{segment.id}: {segment.text}" for segment in report.unused_segments],
+        unused_segments=[
+            f"{segment.id}: {segment.text}" for segment in report.unused_instruction_segments
+        ],
+        clinical_history_segments=[
+            f"{segment.id}: {segment.text}" for segment in report.clinical_history_segments
+        ],
     )
 
 

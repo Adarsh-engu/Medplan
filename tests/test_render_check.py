@@ -91,7 +91,7 @@ def test_checker_verifies_rendered_facts() -> None:
 
     assert report.verified
     assert report.status == "VERIFIED"
-    assert report.coverage_summary == "Coverage: 6/6 source segments used"
+    assert report.coverage_summary == "Coverage: 5/5 instruction-bearing source segments used"
     assert report.unused_segments == ()
 
 
@@ -157,8 +157,50 @@ def test_missing_warning_flags_unused_safety_sentence() -> None:
         segment.text == "Call your clinician for persistent vomiting."
         for segment in report.unused_safety_segments
     )
-    assert report.coverage_summary == "Coverage: 5/6 source segments used"
+    assert report.coverage_summary == "Coverage: 4/5 instruction-bearing source segments used"
     assert report.unused_segments[0].text == "Call your clinician for persistent vomiting."
+
+
+def test_coverage_excludes_diagnosis_and_history_segments() -> None:
+    source = (
+        "Patient history: a fictional remote condition.\n"
+        "DISCHARGE DIAGNOSIS:\nType 2 diabetes mellitus.\n"
+        "DISCHARGE MEDICATIONS:\nTab Metformin 500 mg twice daily.\n"
+        "DIET:\nLimit sugary drinks."
+    )
+    plan = CarePlan.model_validate(
+        {
+            "diagnosis_summary": {
+                "text": "Type 2 diabetes mellitus.",
+                "source_quote": "Type 2 diabetes mellitus.",
+            },
+            "medications": [
+                {
+                    "name": "Metformin",
+                    "dose": "500 mg",
+                    "frequency": "twice daily",
+                    "source_quote": "Tab Metformin 500 mg twice daily.",
+                }
+            ],
+            "warnings": [],
+            "follow_ups": [],
+            "lifestyle_advice": [],
+            "diet": [
+                {
+                    "text": "Limit sugary drinks.",
+                    "source_quote": "Limit sugary drinks.",
+                }
+            ],
+        },
+        context={"source_text": source},
+    )
+
+    report = check_faithfulness(plan, render_english(plan), source)
+
+    assert report.coverage_summary == "Coverage: 2/2 instruction-bearing source segments used"
+    history_texts = [segment.text for segment in report.clinical_history_segments]
+    assert any("Patient history" in text for text in history_texts)
+    assert any("Type 2 diabetes mellitus" in text for text in history_texts)
 
 
 def test_checker_flags_number_missing_from_source_quotes() -> None:

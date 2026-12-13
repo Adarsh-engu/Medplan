@@ -69,9 +69,7 @@ def test_translation_missing_number_retries_with_named_failure() -> None:
     assert result.machine_translated
     assert result.text == "500 mg రోజుకు రెండు సార్లు తీసుకోండి."
     assert client.chat.completions.create.call_count == 2
-    retry_prompt = client.chat.completions.create.call_args_list[1].kwargs["messages"][1][
-        "content"
-    ]
+    retry_prompt = client.chat.completions.create.call_args_list[1].kwargs["messages"][1]["content"]
     assert "missing source digits: 500" in retry_prompt
 
 
@@ -86,9 +84,7 @@ def test_translation_missing_drug_name_retries() -> None:
     assert result.machine_translated
     assert result.text == "Metformin 500 mg రోజుకు రెండు సార్లు తీసుకోండి."
     assert client.chat.completions.create.call_count == 2
-    retry_prompt = client.chat.completions.create.call_args_list[1].kwargs["messages"][1][
-        "content"
-    ]
+    retry_prompt = client.chat.completions.create.call_args_list[1].kwargs["messages"][1]["content"]
     assert "missing source Latin words: Metformin" in retry_prompt
 
 
@@ -118,25 +114,29 @@ def test_output_without_telugu_is_rejected_and_retried() -> None:
 
     assert result.machine_translated
     assert client.chat.completions.create.call_count == 2
-    retry_prompt = client.chat.completions.create.call_args_list[1].kwargs["messages"][1][
-        "content"
-    ]
+    retry_prompt = client.chat.completions.create.call_args_list[1].kwargs["messages"][1]["content"]
     assert "output contains no Telugu characters" in retry_prompt
 
 
 def test_translation_does_not_require_non_drug_latin_words() -> None:
-    assert _translation_failures(
-        "Call your clinician in 2 weeks.",
-        "2 వారాల్లో వైద్యుడిని సంప్రదించండి.",
-    ) == []
+    assert (
+        _translation_failures(
+            "Call your clinician in 2 weeks.",
+            "2 వారాల్లో వైద్యుడిని సంప్రదించండి.",
+        )
+        == []
+    )
 
 
 def test_facility_code_and_protected_medication_terms_do_not_trigger_guard() -> None:
-    assert _translation_failures(
-        "Take Lasix 80 mg daily.",
-        "రోజూ ABCD Lasix 80 mg తీసుకోండి.",
-        {"Lasix"},
-    ) == []
+    assert (
+        _translation_failures(
+            "Take Lasix 80 mg daily.",
+            "రోజూ ABCD Lasix 80 mg తీసుకోండి.",
+            {"Lasix"},
+        )
+        == []
+    )
 
 
 def test_common_english_words_still_trigger_translation_guard() -> None:
@@ -184,9 +184,7 @@ def test_plan_items_are_sent_as_one_ordered_batch() -> None:
                     "source_quote": "See your clinician in 2 weeks.",
                 }
             ],
-            "lifestyle_advice": [
-                {"text": "Walk daily.", "source_quote": "Walk daily."}
-            ],
+            "lifestyle_advice": [{"text": "Walk daily.", "source_quote": "Walk daily."}],
         },
         context={"source_text": summary},
     )
@@ -217,6 +215,60 @@ def test_plan_items_are_sent_as_one_ordered_batch() -> None:
     assert translated["lifestyle_advice:0"].text == "నడక"
 
 
+def test_prompt_requests_direct_spoken_telugu_and_render_avoids_formal_terms() -> None:
+    from medplain.render_telugu import render_telugu
+    from medplain.schema import CarePlan
+
+    summary = "Stable condition. Metformin 500 mg twice daily."
+    plan = CarePlan.model_validate(
+        {
+            "diagnosis_summary": {
+                "text": "Stable condition.",
+                "source_quote": "Stable condition.",
+            },
+            "medications": [
+                {
+                    "name": "Metformin",
+                    "dose": "500 mg",
+                    "frequency": "twice daily",
+                    "source_quote": "Metformin 500 mg twice daily.",
+                }
+            ],
+            "warnings": [],
+            "follow_ups": [],
+            "lifestyle_advice": [],
+        },
+        context={"source_text": summary},
+    )
+    client = mock_client(
+        json.dumps(
+            ["మీ ఆరోగ్యం బాగుంది.", "రోజుకు రెండు సార్లు సేవించండి."],
+            ensure_ascii=False,
+        ),
+        "రోజుకు రెండు సార్లు సేవించండి.",
+        "రోజుకు రెండు సార్లు",
+    )
+
+    translations = translate_plan_items(plan, client=client)
+    rendered = render_telugu(plan, translations)
+    system_prompt = client.chat.completions.create.call_args_list[0].kwargs["messages"][0][
+        "content"
+    ]
+
+    assert "మీరు" in system_prompt
+    assert "రోగి" in system_prompt
+    assert "మందు" in system_prompt
+    assert "ఔషధం" in system_prompt
+    assert "తినండి" in system_prompt
+    assert "సేవించండి" in system_prompt
+    medicine_line = next(line for line in rendered.splitlines() if "Metformin" in line)
+    assert not medicine_line.removeprefix("- ").startswith("రోగి")
+    assert "Metformin 500 mg" in medicine_line
+    assert "ఔషధం" not in rendered
+    assert "సేవించండి" not in rendered
+    assert client.chat.completions.create.call_count == 3
+
+
 def test_wrong_length_batch_falls_back_to_per_string_calls() -> None:
     from medplain.schema import CarePlan
 
@@ -227,9 +279,7 @@ def test_wrong_length_batch_falls_back_to_per_string_calls() -> None:
                 "source_quote": "Stable condition.",
             },
             "medications": [],
-            "warnings": [
-                {"text": "Patient is stable.", "source_quote": "Patient is stable."}
-            ],
+            "warnings": [{"text": "Patient is stable.", "source_quote": "Patient is stable."}],
             "follow_ups": [],
             "lifestyle_advice": [],
         },
@@ -255,17 +305,13 @@ def test_second_run_uses_disk_cache_without_translation_calls() -> None:
                 "source_quote": "Stable condition.",
             },
             "medications": [],
-            "warnings": [
-                {"text": "Patient is stable.", "source_quote": "Patient is stable."}
-            ],
+            "warnings": [{"text": "Patient is stable.", "source_quote": "Patient is stable."}],
             "follow_ups": [],
             "lifestyle_advice": [],
         },
         context={"source_text": "Stable condition. Patient is stable."},
     )
-    batch_client = mock_client(
-        json.dumps(["స్థిరంగా ఉంది.", "రోగి స్థిరంగా ఉన్నారు."], ensure_ascii=False)
-    )
+    batch_client = mock_client(json.dumps(["స్థిరంగా ఉంది.", "మీరు స్థిరంగా ఉన్నారు."], ensure_ascii=False))
 
     first_run = translate_plan_items(plan, client=batch_client)
     second_client = MagicMock()
@@ -333,10 +379,7 @@ def test_protected_drug_dose_unit_and_doctor_name_are_masked_and_restored() -> N
     from medplain.render_telugu import render_telugu
     from medplain.schema import CarePlan
 
-    summary = (
-        "Type 2 diabetes. Lasix 80 mg every morning. "
-        "See Dr. Y about Lasix 80 mg in 2 weeks."
-    )
+    summary = "Type 2 diabetes. Lasix 80 mg every morning. See Dr. Y about Lasix 80 mg in 2 weeks."
     plan = CarePlan.model_validate(
         {
             "diagnosis_summary": {
@@ -379,9 +422,7 @@ def test_protected_drug_dose_unit_and_doctor_name_are_masked_and_restored() -> N
             else:
                 outputs.append("రెండు " + " ".join([*digits, *protected]))
         return SimpleNamespace(
-            choices=[
-                SimpleNamespace(message=SimpleNamespace(content=json.dumps(outputs)))
-            ]
+            choices=[SimpleNamespace(message=SimpleNamespace(content=json.dumps(outputs)))]
         )
 
     client.chat.completions.create.side_effect = translate_batch
@@ -429,9 +470,7 @@ def test_unlisted_medication_phrases_and_all_plan_sections_are_translated() -> N
                     ),
                 }
             ],
-            "warnings": [
-                {"text": "Seek urgent care.", "source_quote": "Seek urgent care."}
-            ],
+            "warnings": [{"text": "Seek urgent care.", "source_quote": "Seek urgent care."}],
             "follow_ups": [
                 {
                     "instruction": "See Dr. Y in 2 weeks.",
@@ -442,13 +481,9 @@ def test_unlisted_medication_phrases_and_all_plan_sections_are_translated() -> N
             "lifestyle_advice": [
                 {"text": "Take a short walk.", "source_quote": "Take a short walk."}
             ],
-            "instructions": [
-                {"text": "Take a short walk.", "source_quote": "Take a short walk."}
-            ],
+            "instructions": [{"text": "Take a short walk.", "source_quote": "Take a short walk."}],
             "diet": [{"text": "low sugar.", "source_quote": "Diet: low sugar."}],
-            "condition_on_discharge": [
-                {"text": "stable.", "source_quote": "Condition: stable."}
-            ],
+            "condition_on_discharge": [{"text": "stable.", "source_quote": "Condition: stable."}],
         },
         context={"source_text": summary},
     )
@@ -465,9 +500,7 @@ def test_unlisted_medication_phrases_and_all_plan_sections_are_translated() -> N
             digits = re.findall(r"\d+", item)
             outputs.append("తెలుగు " + " ".join([*digits, *protected]))
         return SimpleNamespace(
-            choices=[
-                SimpleNamespace(message=SimpleNamespace(content=json.dumps(outputs)))
-            ]
+            choices=[SimpleNamespace(message=SimpleNamespace(content=json.dumps(outputs)))]
         )
 
     client.chat.completions.create.side_effect = translate_batch

@@ -18,22 +18,31 @@ from medplain.schema import CarePlan
 from medplain.telugu_terms import food_phrase, lookup_telugu_phrase
 
 SYSTEM_PROMPT = """Translate this care-plan item into simple everyday spoken Telugu
-(వ్యవహారిక భాష) for a patient's family. Use short sentences and no literary Telugu.
+(వ్యవహారిక భాష) for a patient's family. Address the patient directly as మీరు; never
+refer to the patient in the third person as రోగి. Use short spoken sentences, one
+instruction per sentence. Prefer everyday words: మందు, తినండి, చూపించండి. Do not use
+ఔషధం, సేవించండి, సమర్పించండి, Sanskritised or legal Telugu. Vary the natural closing
+verb across medication instructions instead of ending every line the same way.
 Text between protected-token brackets must be copied exactly; translate all other English words.
 Keep every number, medicine name, dose, unit, and doctor name exactly as written. Do not add,
 remove, or soften anything. If a warning says to seek urgent care, say it just as strongly.
 Output only Telugu text and protected tokens.
 """
 _BATCH_SYSTEM_PROMPT = """Translate each item into simple everyday spoken Telugu (వ్యవహారిక భాష)
-for a patient's family. Keep every number, medicine name, dose, unit, and doctor name exactly as
-written. Text between protected-token brackets must be copied exactly; translate all other English
-words. Do not add, remove, or soften anything. If a warning says to seek urgent care, say it just
-as strongly. Return only a JSON array of translated strings, with exactly the same length and
-order as the input. No markdown or explanation.
+for a patient's family. Address the patient directly as మీరు; never refer to the patient in the
+third person as రోగి. Use short spoken sentences, one instruction per sentence. Prefer everyday
+words: మందు, తినండి, చూపించండి. Do not use ఔషధం, సేవించండి, సమర్పించండి, Sanskritised or legal
+Telugu. Vary the natural closing verb across medication instructions instead of ending every line
+the same way. Keep every number, medicine name, dose, unit, and doctor name exactly as written.
+Text between protected-token brackets must be copied exactly; translate all other English words.
+Do not add, remove, or soften anything. If a warning says to seek urgent care, say it just as
+strongly. Return only a JSON array of translated strings, with exactly the same length and order
+as the input. No markdown or explanation.
 """
 
 TRANSLATION_CACHE_DIR = Path(__file__).resolve().parents[2] / ".cache" / "translate"
 TRANSLATION_LANGUAGE = "te"
+_TRANSLATION_PROMPT_VERSION = "spoken-direct-v1"
 _BATCH_PROMPT = "Translate each JSON array item in order:\n"
 
 _DIGITS = re.compile(r"\d+")
@@ -58,6 +67,7 @@ _UNTRANSLATED_ENGLISH_TERMS = (
     "this",
     "that",
 )
+_FORMAL_TELUGU_TERMS = ("ఔషధం", "సేవించండి", "సమర్పించండి", "రోగి")
 _UNTRANSLATED_ENGLISH = re.compile(
     r"(?<![A-Za-z])(?:"
     + "|".join(
@@ -175,18 +185,19 @@ def _translation_failures(
         for word in _LATIN_WORDS.findall(source_text)
         if (
             (any(character.isdigit() for character in word) and not word.isdigit())
-            or             word.casefold() in normalized_keep_words
+            or word.casefold() in normalized_keep_words
         )
     }
     source_words = Counter(
-        word
-        for word in _LATIN_WORDS.findall(source_text)
-        if word.casefold() in retained_words
+        word for word in _LATIN_WORDS.findall(source_text) if word.casefold() in retained_words
     )
     translated_words = Counter(_LATIN_WORDS.findall(translated_text))
     missing_words = list((source_words - translated_words).elements())
     if missing_words:
         failures.append(f"missing source Latin words: {', '.join(missing_words)}")
+    formal_terms = [term for term in _FORMAL_TELUGU_TERMS if term in translated_text]
+    if formal_terms:
+        failures.append("formal or third-person Telugu: " + ", ".join(formal_terms))
     untranslated_terms = []
     for match in _UNTRANSLATED_ENGLISH.finditer(translated_text):
         words = _LATIN_WORDS.findall(match.group(0))
@@ -197,8 +208,7 @@ def _translation_failures(
         untranslated_terms.append(match.group(0))
     if untranslated_terms:
         failures.append(
-            "untranslated English words: "
-            + ", ".join(dict.fromkeys(untranslated_terms))
+            "untranslated English words: " + ", ".join(dict.fromkeys(untranslated_terms))
         )
     return failures
 
@@ -222,9 +232,7 @@ def _mask_protected_terms(
     if not terms:
         return source_text, {}
 
-    alternatives = "|".join(
-        re.escape(term) for term in sorted(terms, key=len, reverse=True)
-    )
+    alternatives = "|".join(re.escape(term) for term in sorted(terms, key=len, reverse=True))
     pattern = re.compile(
         rf"(?<![A-Za-z0-9])(?:{alternatives})(?![A-Za-z0-9])",
         re.IGNORECASE,
@@ -253,16 +261,12 @@ def _restore_protected_terms(
 
 
 def _protected_word_set(terms: set[str] | frozenset[str]) -> set[str]:
-    return {
-        word.casefold()
-        for term in terms
-        for word in _LATIN_WORDS.findall(term)
-    }
+    return {word.casefold() for term in terms for word in _LATIN_WORDS.findall(term)}
 
 
 def _cache_path(source_text: str, language_code: str = TRANSLATION_LANGUAGE) -> Path:
     digest = hashlib.sha256(
-        f"{language_code}\0{source_text}".encode("utf-8")
+        f"{language_code}\0{_TRANSLATION_PROMPT_VERSION}\0{source_text}".encode("utf-8")
     ).hexdigest()
     return TRANSLATION_CACHE_DIR / f"{digest}.json"
 
@@ -467,9 +471,7 @@ def translate_plan_items(
             else:
                 translate_component("medication_food", phrase, index)
         duration_phrase = medication.duration_text or (
-            f"for {medication.duration_days} days"
-            if medication.duration_days is not None
-            else None
+            f"for {medication.duration_days} days" if medication.duration_days is not None else None
         )
         if duration_phrase is not None:
             translate_component("medication_duration", duration_phrase, index)
@@ -517,8 +519,7 @@ def translate_plan_items(
 
     if pending_sources:
         masked_sources = [
-            _mask_protected_terms(phrase, protected_terms)
-            for phrase in pending_sources
+            _mask_protected_terms(phrase, protected_terms) for phrase in pending_sources
         ]
         record_model_call()
         response = client.chat.completions.create(

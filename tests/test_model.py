@@ -75,9 +75,7 @@ def test_second_gemini_key_answers_before_groq_is_tried(monkeypatch) -> None:
     assert created[0]["max_retries"] == 0
     assert created[0]["timeout"].connect == 20
     assert created[0]["timeout"].read == 60
-    assert clients[0].chat.completions.create.call_args.kwargs["model"] == (
-        "gemini-3.5-flash"
-    )
+    assert clients[0].chat.completions.create.call_args.kwargs["model"] == ("gemini-3.5-flash")
     assert clients[0].chat.completions.create.call_args.kwargs["timeout"].connect == 20
     assert client.last_attempt.label == "gemini 3.5-flash key 2"
 
@@ -130,9 +128,7 @@ def test_translation_uses_provider_specific_model_and_25_second_read_timeout(
         messages=[],
     )
 
-    assert provider_client.chat.completions.create.call_args.kwargs["model"] == (
-        "fast-gemini"
-    )
+    assert provider_client.chat.completions.create.call_args.kwargs["model"] == ("fast-gemini")
     assert provider_client.chat.completions.create.call_args.kwargs["timeout"].read == 25
     assert created[0]["timeout"].read == 25
     assert client.last_attempt.label == "gemini fast-gemini key 1"

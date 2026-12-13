@@ -15,9 +15,7 @@ from medplain.schema import CarePlan
 
 
 def discharge_summary() -> str:
-    return (Path(__file__).parents[1] / "samples" / "discharge_001.txt").read_text(
-        encoding="utf-8"
-    )
+    return (Path(__file__).parent / "fixtures" / "discharge_001.txt").read_text(encoding="utf-8")
 
 
 def source_ids_for(summary: str, phrase: str) -> list[str]:
@@ -30,9 +28,7 @@ def source_ids_for(summary: str, phrase: str) -> list[str]:
 
 def diagnosis_reply(summary: str, text: str = "The discharge diagnoses are summarized.") -> str:
     diagnosis_ids = [
-        segment.id
-        for segment in number_segments(summary)
-        if "diagnos" in segment.text.casefold()
+        segment.id for segment in number_segments(summary) if "diagnos" in segment.text.casefold()
     ]
     citation_text = " ".join(f"[{segment_id}]" for segment_id in diagnosis_ids[:2])
     return f"{text} {citation_text}".strip()
@@ -145,9 +141,7 @@ def test_all_detected_medications_are_built_without_model_medication_ids() -> No
 
 def test_tab_medication_dose_schedule_parses_as_twice_a_day() -> None:
     segment = next(
-        segment
-        for segment in number_segments("Tab Metformin 500 mg 1-0-1")
-        if segment.text
+        segment for segment in number_segments("Tab Metformin 500 mg 1-0-1") if segment.text
     )
 
     parsed = parse_medication_segment(segment)
@@ -194,10 +188,7 @@ def test_reference_matches_generic_with_brand_in_parentheses() -> None:
             "relieves pain and fever",
         )
     }
-    summary = (
-        "DISCHARGE MEDICATIONS:\n"
-        "Tablet Paracetamol (Calpol) 500 mg twice daily."
-    )
+    summary = "DISCHARGE MEDICATIONS:\nTablet Paracetamol (Calpol) 500 mg twice daily."
 
     scan = scan_medication_lines(number_segments(summary), drug_reference=reference)
 
@@ -215,10 +206,7 @@ def test_reference_matches_release_form_suffix() -> None:
     }
 
     scan = scan_medication_lines(
-        number_segments(
-            "DISCHARGE MEDICATIONS:\n"
-            "Tab Metoprolol Succinate ER 25 mg once daily."
-        ),
+        number_segments("DISCHARGE MEDICATIONS:\nTab Metoprolol Succinate ER 25 mg once daily."),
         drug_reference=reference,
     )
 
@@ -262,10 +250,7 @@ def test_candidate_rejections_use_non_drug_rules_and_reference_is_positive_signa
 
 
 def test_long_table_medication_quote_is_trimmed_to_verbatim_support() -> None:
-    row = (
-        "| Metformin | 500 mg | twice daily | "
-        + ("unrelated table notes; " * 20)
-    )
+    row = "| Metformin | 500 mg | twice daily | " + ("unrelated table notes; " * 20)
     summary = f"Diagnosis:\nType 2 diabetes.\nDISCHARGE MEDICATIONS:\n{row}"
     result = extract_care_plan(
         summary,
@@ -295,8 +280,7 @@ def test_pipe_table_rows_are_parsed_as_individual_medications() -> None:
     medications = find_medication_lines(number_segments(summary))
 
     assert [
-        (medication.name, medication.dose, medication.frequency)
-        for medication in medications
+        (medication.name, medication.dose, medication.frequency) for medication in medications
     ] == [
         ("Metformin", "500 mg", "twice a day"),
         ("Amlodipine", "5 mg", "once daily"),
@@ -395,15 +379,14 @@ def test_medication_without_dose_needs_allowed_form_and_diagnostic_stays_out_of_
         ("Combivent", None, "every 4 hours"),
         ("guaifenesin", None, "twice a day"),
     ]
-    assert [warning.text for warning in result.warnings] == [
+    diagnostic_warnings = [warning for warning in result.warnings if warning.diagnostic]
+    assert [warning.text for warning in diagnostic_warnings] == [
         "Medication Combivent in source segment S4 has no parseable dose.",
         "Medication guaifenesin in source segment S5 has no parseable dose.",
     ]
-    assert all(warning.diagnostic for warning in result.warnings)
-    assert all(
-        "diagnostic" not in warning
-        for warning in result.model_dump()["warnings"]
-    )
+    assert any(warning.text == "Watch for signs of low blood sugar." for warning in result.warnings)
+    assert all(warning.diagnostic for warning in diagnostic_warnings)
+    assert all("diagnostic" not in warning for warning in result.model_dump()["warnings"])
     assert "- Combivent: Take every 4 hours." in render_english(result)
     rendered = render_english(result) + render_telugu(result)
     assert "None" not in rendered
@@ -487,10 +470,7 @@ def test_medication_scanner_ignores_medicines_outside_discharge_section() -> Non
 
 def test_medication_scanner_stops_at_next_labelled_section() -> None:
     summary = (
-        "Rx on discharge:\n"
-        "Metformin 500 mg twice daily.\n"
-        "Diet: low salt.\n"
-        "Aspirin 81 mg daily."
+        "Rx on discharge:\nMetformin 500 mg twice daily.\nDiet: low salt.\nAspirin 81 mg daily."
     )
 
     medications = find_medication_lines(number_segments(summary))
@@ -561,14 +541,20 @@ def test_post_pass_fills_safety_lifestyle_and_follow_up_items() -> None:
     result = extract_care_plan(summary, client=client)
 
     assert isinstance(result, CarePlan)
-    assert [warning.text for warning in result.warnings] == [
-        "Call your clinician for persistent vomiting or unusually high home blood sugar.",
-        "Seek urgent care for chest pain or difficulty breathing.",
-    ]
-    assert len(result.lifestyle_advice) == 2
+    warning_texts = [warning.text for warning in result.warnings]
+    assert (
+        "Call your clinician for persistent vomiting or unusually high home blood sugar."
+        in warning_texts
+    )
+    assert "Seek urgent care for chest pain or difficulty breathing." in warning_texts
+    assert "Watch for signs of low blood sugar." in warning_texts
+    assert "Contact your clinician if your blood pressure remains high." in warning_texts
+    assert len(result.lifestyle_advice) == 1
     assert len(result.follow_ups) == 1
     assert result.follow_ups[0].when == "in 2 weeks"
-    assert result.follow_ups[0].instruction == result.follow_ups[0].source_quote
+    assert " ".join(result.follow_ups[0].instruction.split()) == " ".join(
+        result.follow_ups[0].source_quote.split()
+    )
 
 
 def test_labeled_followup_and_condition_segments_are_counted_as_used() -> None:
@@ -629,9 +615,7 @@ def test_wound_care_and_other_advice_are_extracted_from_bullets() -> None:
     result = extract_care_plan(summary, client=mock_client(""))
 
     assert isinstance(result, CarePlan)
-    assert [item.text for item in result.wound_care] == [
-        "Keep dressing clean and dry."
-    ]
+    assert [item.text for item in result.wound_care] == ["Keep dressing clean and dry."]
     assert [item.text for item in result.other_advice] == [
         "Take temperature daily.",
         "Keep a daily record of glucose.",
@@ -640,10 +624,7 @@ def test_wound_care_and_other_advice_are_extracted_from_bullets() -> None:
 
 
 def test_absent_stopped_medicines_and_wound_care_default_empty() -> None:
-    summary = (
-        "Diagnosis:\nType 2 diabetes.\n"
-        "FOLLOWUP:\nReview in two weeks."
-    )
+    summary = "Diagnosis:\nType 2 diabetes.\nFOLLOWUP:\nReview in two weeks."
 
     result = extract_care_plan(summary, client=mock_client(""))
 
@@ -653,6 +634,71 @@ def test_absent_stopped_medicines_and_wound_care_default_empty() -> None:
     assert result.other_advice == []
     assert result.continue_previous_medications is False
     assert result.follow_ups[0].bring == []
+
+
+def test_resume_home_medicines_instruction_lists_named_medicines() -> None:
+    summary = (
+        "DISCHARGE DIAGNOSIS:\nType 2 diabetes mellitus.\n"
+        "Comorbidity: Hypertension.\n"
+        "DISCHARGE MEDICATIONS:\nTab Metformin 500 mg twice daily with food.\n"
+        "DISCHARGE INSTRUCTIONS:\n"
+        "- Resume home medications: Metformin 500 mg twice daily and "
+        "Glimepiride 2 mg once daily."
+    )
+
+    result = extract_care_plan(summary, client=mock_client(""))
+
+    assert isinstance(result, CarePlan)
+    resume_instruction = next(
+        instruction
+        for instruction in result.instructions
+        if "Resume home medications" in instruction.text
+    )
+    assert "Metformin 500 mg" in resume_instruction.text
+    assert "Glimepiride 2 mg" in resume_instruction.text
+    assert resume_instruction.source_quote in summary
+    assert [medication.name for medication in result.medications] == ["Metformin"]
+
+
+def test_pain_management_from_hospital_course_is_preserved_in_other_advice() -> None:
+    summary = (
+        "ADMISSION DIAGNOSIS:\nHypertension.\n"
+        "DISCHARGE INSTRUCTIONS:\nResume home medications as directed.\n"
+        "HOSPITAL COURSE:\nThe fictional patient received analgesia for pain control."
+    )
+
+    result = extract_care_plan(summary, client=mock_client(""))
+
+    assert isinstance(result, CarePlan)
+    assert any("analgesia for pain control" in item.text for item in result.other_advice)
+    assert any("Resume home medications" in item.text for item in result.instructions)
+
+
+def test_comorbidities_add_condition_specific_diet_and_warning_advice() -> None:
+    summary = (
+        "ADMISSION DIAGNOSIS:\n"
+        "Type 2 diabetes and hypertension.\n"
+        "CONSULTATION:\nHypothyroidism and heart failure were noted.\n"
+        "DISCHARGE INSTRUCTIONS:\nResume home medications as directed.\n"
+        "DIET:\nRegular."
+    )
+
+    result = extract_care_plan(summary, client=mock_client(""))
+
+    assert isinstance(result, CarePlan)
+    diet_texts = [item.text for item in result.diet]
+    warning_texts = [item.text for item in result.warnings]
+    assert "Regular." not in diet_texts
+    assert any("sugary" in item.casefold() for item in diet_texts)
+    assert any("salt" in item.casefold() for item in diet_texts)
+    assert any("hypothyroidism" in item.casefold() for item in diet_texts)
+    assert any("fluid limit" in item.casefold() for item in diet_texts)
+    assert any("low blood sugar" in item.casefold() for item in warning_texts)
+    assert any("blood pressure" in item.casefold() for item in warning_texts)
+    assert any("hypothyroidism" in item.casefold() for item in warning_texts)
+    assert any("weight gain" in item.casefold() for item in warning_texts)
+    assert all(item.source_quote in summary for item in result.diet)
+    assert all(item.source_quote in summary for item in result.warnings)
 
 
 def test_continue_previous_medications_requires_explicit_source_text() -> None:
@@ -681,10 +727,7 @@ def test_diagnosis_summary_deduplicates_identical_and_contained_sentences() -> N
         ),
     )
     for admission, discharge in cases:
-        summary = (
-            f"ADMISSION DIAGNOSIS: , {admission}\n"
-            f"DISCHARGE DIAGNOSIS: , {discharge}"
-        )
+        summary = f"ADMISSION DIAGNOSIS: , {admission}\nDISCHARGE DIAGNOSIS: , {discharge}"
         response = (
             f"{admission} {discharge} "
             f"[{source_ids_for(summary, admission)[0]}] "

@@ -56,9 +56,7 @@ def test_organiser_reads_all_pack_files_from_h2_data_dir(tmp_path, monkeypatch) 
     assert load_summary_ids("dev") == ["H2S-001"]
     assert load_summary_ids("test") == ["H2S-002"]
     assert load_summary("H2S-001") == "Synthetic summary."
-    assert load_drug_reference()["brand y"].plain_language_purpose == (
-        "helps control blood sugar"
-    )
+    assert load_drug_reference()["brand y"].plain_language_purpose == ("helps control blood sugar")
     assert organiser_data_path("summaries", "H2S-001.txt").is_absolute()
 
 

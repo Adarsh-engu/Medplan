@@ -13,9 +13,7 @@ from medplain.translate_te import (
 
 
 def sample_text() -> str:
-    return (Path(__file__).parents[1] / "samples" / "discharge_001.txt").read_text(
-        encoding="utf-8"
-    )
+    return (Path(__file__).parent / "fixtures" / "discharge_001.txt").read_text(encoding="utf-8")
 
 
 def discharge_plan() -> CarePlan:
@@ -24,9 +22,7 @@ def discharge_plan() -> CarePlan:
         {
             "diagnosis_summary": {
                 "text": "Type 2 diabetes mellitus.",
-                "source_quote": (
-                    "Type 2 diabetes mellitus, newly diagnosed, with hyperglycemia."
-                ),
+                "source_quote": ("Type 2 diabetes mellitus, newly diagnosed, with hyperglycemia."),
             },
             "medications": [
                 {
@@ -34,18 +30,14 @@ def discharge_plan() -> CarePlan:
                     "dose": "500 mg",
                     "frequency": "twice daily",
                     "with_food": True,
-                    "source_quote": (
-                        "- Metformin 500 mg by mouth twice daily with food."
-                    ),
+                    "source_quote": ("- Metformin 500 mg by mouth twice daily with food."),
                 },
                 {
                     "name": "Amlodipine",
                     "dose": "5 mg",
                     "frequency": "once daily",
                     "with_food": None,
-                    "source_quote": (
-                        "- Amlodipine 5 mg by mouth once daily for blood pressure."
-                    ),
+                    "source_quote": ("- Amlodipine 5 mg by mouth once daily for blood pressure."),
                 },
             ],
             "warnings": [
@@ -58,9 +50,7 @@ def discharge_plan() -> CarePlan:
                 },
                 {
                     "text": "Get urgent care for chest pain.",
-                    "source_quote": (
-                        "Seek urgent care for chest pain or difficulty breathing."
-                    ),
+                    "source_quote": ("Seek urgent care for chest pain or difficulty breathing."),
                 },
             ],
             "follow_ups": [
@@ -96,7 +86,7 @@ def test_telugu_renderer_matches_discharge_sample_golden_output() -> None:
         "- Type 2 diabetes mellitus, newly diagnosed, with hyperglycemia.\n"
         "మీ మందులు\n"
         "- Metformin 500 mg: రోజుకు రెండు సార్లు, భోజనంతో తీసుకోండి.\n"
-        "- Amlodipine 5 mg: రోజుకు ఒకసారి తీసుకోండి.\n"
+        "- Amlodipine 5 mg: రోజుకు ఒకసారి వాడండి.\n"
         "\nజాగ్రత్తగా ఉండండి\n"
         "- Call your clinician for persistent vomiting or unusually high home blood sugar.\n"
         "- Seek urgent care for chest pain or difficulty breathing.\n"
@@ -108,6 +98,20 @@ def test_telugu_renderer_matches_discharge_sample_golden_output() -> None:
         "tolerated.\n"
         "- Drink water regularly."
     )
+
+
+def test_spoken_medicine_lines_address_the_patient_without_formal_words() -> None:
+    rendered = render_telugu(discharge_plan())
+    medicine_lines = [
+        line
+        for line in rendered.splitlines()
+        if line.startswith("- Metformin") or line.startswith("- Amlodipine")
+    ]
+
+    assert medicine_lines
+    assert all(not line.removeprefix("- ").startswith("రోగి") for line in medicine_lines)
+    assert "ఔషధం" not in rendered
+    assert "సేవించండి" not in rendered
 
 
 def test_unknown_frequency_falls_back_to_whole_english_item() -> None:

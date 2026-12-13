@@ -47,9 +47,7 @@ def render_english(
                 duration_text = f"for {medication.duration_days} days"
             duration = f" {duration_text}" if duration_text else ""
             if details or food or duration:
-                sections.append(
-                    f"- {medication_label}: Take {' '.join(details)}{food}{duration}."
-                )
+                sections.append(f"- {medication_label}: Take {' '.join(details)}{food}{duration}.")
             else:
                 sections.append(f"- {medication_label}.")
     else:
@@ -63,16 +61,12 @@ def render_english(
 
     if plan.instructions:
         sections.append("\nInstructions")
-        sections.extend(
-            f"- {_sentence(instruction.text)}" for instruction in plan.instructions
-        )
+        sections.extend(f"- {_sentence(instruction.text)}" for instruction in plan.instructions)
 
     patient_warnings = [warning for warning in plan.warnings if not warning.diagnostic]
     if patient_warnings:
         sections.append("\nWatch out for")
-        sections.extend(
-            f"- {_sentence(warning.text)}" for warning in patient_warnings
-        )
+        sections.extend(f"- {_sentence(warning.text)}" for warning in patient_warnings)
 
     if plan.follow_ups:
         sections.append("\nYour next visit")
@@ -88,12 +82,8 @@ def render_english(
 
     if plan.lifestyle_advice or plan.diet:
         sections.append("\nDaily habits")
-        sections.extend(
-            f"- Diet: {_sentence(diet.text)}" for diet in plan.diet
-        )
-        sections.extend(
-            f"- {_sentence(advice.text)}" for advice in plan.lifestyle_advice
-        )
+        sections.extend(f"- Diet: {_sentence(diet.text)}" for diet in plan.diet)
+        sections.extend(f"- {_sentence(advice.text)}" for advice in plan.lifestyle_advice)
 
     if plan.condition_on_discharge:
         sections.append("\nCondition on discharge")

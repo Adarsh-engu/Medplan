@@ -125,11 +125,7 @@ def main(argv: list[str] | None = None) -> int:
     plan_data["model"] = model_label
     print(json.dumps(plan_data, ensure_ascii=False, indent=2))
     try:
-        translations = (
-            translate_plan_items(result, client=client)
-            if args.lang == "te"
-            else None
-        )
+        translations = translate_plan_items(result, client=client) if args.lang == "te" else None
     except ModelUnavailableError as error:
         print(str(error), file=sys.stderr)
         return 1

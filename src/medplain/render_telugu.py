@@ -119,9 +119,8 @@ def render_telugu(
             elif components:
                 medicine_details = f"{name} {dose}" if dose else name
                 instructions = ", ".join(component.text for component in components)
-                sections.append(
-                    f"- {medicine_details}{purpose}: {instructions} తీసుకోండి."
-                )
+                closing_verb = "తీసుకోండి." if index % 2 == 0 else "వాడండి."
+                sections.append(f"- {medicine_details}{purpose}: {instructions} {closing_verb}")
             else:
                 sections.append(f"- {name}{f' {dose}' if dose else ''}{purpose}.")
 
@@ -154,9 +153,7 @@ def render_telugu(
 
             timing = ""
             if follow_up.when:
-                normalized_instruction = " ".join(
-                    follow_up.instruction.casefold().split()
-                )
+                normalized_instruction = " ".join(follow_up.instruction.casefold().split())
                 normalized_source = " ".join(follow_up.source_quote.casefold().split())
                 normalized_when = " ".join(follow_up.when.casefold().split())
                 if (

@@ -1,0 +1,27 @@
+STARLING HOLLOW TEACHING HOSPITAL
+Fictional software-test record; all names and details are invented.
+Patient: Tavi Wrenlow
+Admission diagnosis:
+Type 2 diabetes mellitus, newly diagnosed, with hyperglycemia.
+Comorbidity: Hypertension.
+HOSPITAL COURSE:
+Tavi was monitored for elevated glucose and discharged in stable condition.
+DISCHARGE DIAGNOSIS:
+Type 2 diabetes mellitus, newly diagnosed, with hyperglycemia.
+DISCHARGE MEDICATIONS:
+- Metformin 500 mg by mouth twice daily with food. - Amlodipine 5 mg by mouth once daily for blood pressure.
+MEDICINES TO BE STOPPED:
+- Ibuprofen 200 mg - discontinue because it is no longer needed.
+DIET:
+Choose balanced meals, limit sugary drinks, and take a short walk most days as
+tolerated.
+ACTIVITY AND LIMITATIONS:
+Take a short walk most days as tolerated.
+FOLLOW UP:
+See your primary care clinician in 2 weeks to review blood sugar readings and
+medications.
+WARNING SIGNS:
+Call your clinician for persistent vomiting or unusually high home blood sugar.
+Seek urgent care for chest pain or difficulty breathing.
+LIFESTYLE ADVICE:
+Drink water regularly.

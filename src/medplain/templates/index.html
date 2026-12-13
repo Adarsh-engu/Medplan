@@ -234,9 +234,17 @@
       {% endif %}
       {% if panel.unused_segments %}
       <details>
-        <summary>{{ panel.unused_segments|length }} source segments not used in this output</summary>
+        <summary>{{ panel.unused_segments|length }} instruction-bearing source segments not used</summary>
         <ul>
           {% for segment in panel.unused_segments %}<li>{{ segment }}</li>{% endfor %}
+        </ul>
+      </details>
+      {% endif %}
+      {% if panel.clinical_history_segments %}
+      <details>
+        <summary>Clinical history, not shown ({{ panel.clinical_history_segments|length }} {{ 'segment' if panel.clinical_history_segments|length == 1 else 'segments' }})</summary>
+        <ul>
+          {% for segment in panel.clinical_history_segments %}<li>{{ segment }}</li>{% endfor %}
         </ul>
       </details>
       {% endif %}

@@ -139,11 +139,7 @@ def _flesch_kincaid_grade(text: str) -> float:
         return 0.0
     sentence_count = max(1, len(re.findall(r"[.!?]+", text)))
     syllables = sum(_syllable_count(word) for word in words)
-    grade = (
-        0.39 * len(words) / sentence_count
-        + 11.8 * syllables / len(words)
-        - 15.59
-    )
+    grade = 0.39 * len(words) / sentence_count + 11.8 * syllables / len(words) - 15.59
     return round(grade, 2)
 
 
@@ -169,9 +165,7 @@ def _prediction_object(
     medicines = []
     for medication in plan.medications:
         duration = medication.duration_text or (
-            f"{medication.duration_days} days"
-            if medication.duration_days is not None
-            else ""
+            f"{medication.duration_days} days" if medication.duration_days is not None else ""
         )
         medicines.append(
             {
@@ -227,9 +221,7 @@ def _prediction_object(
         "care_plan": {
             "medicines": medicines,
             "stop_medicines": [item.text for item in plan.stop_medicines],
-            "warning_signs": [
-                warning.text for warning in plan.warnings if not warning.diagnostic
-            ],
+            "warning_signs": [warning.text for warning in plan.warnings if not warning.diagnostic],
             "diet": [item.text for item in plan.diet],
             "activity": activity,
             "follow_ups": follow_ups,
@@ -274,15 +266,9 @@ def _required_key_errors(value: Any, required: set[str], path: str) -> list[str]
 
 
 def _string_limit(path: tuple[str, ...]) -> int:
-    if path in _LARGE_STRING_PATHS or (
-        path and path[-1] == "how_to_take_plain"
-    ):
+    if path in _LARGE_STRING_PATHS or (path and path[-1] == "how_to_take_plain"):
         return _LARGE_STRING_LIMIT
-    if (
-        len(path) >= 3
-        and path[0] == "care_plan"
-        and path[1] in _LARGE_CARE_PLAN_FIELDS
-    ):
+    if len(path) >= 3 and path[0] == "care_plan" and path[1] in _LARGE_CARE_PLAN_FIELDS:
         return _LARGE_STRING_LIMIT
     return _DEFAULT_STRING_LIMIT
 
@@ -325,9 +311,7 @@ def _prediction_errors(prediction: Any, expected_id: str | None = None) -> list[
                 if isinstance(medicine, dict):
                     for key in _MEDICINE_KEYS:
                         if not isinstance(medicine.get(key), str):
-                            errors.append(
-                                f"care_plan.medicines[{index}].{key} must be a string"
-                            )
+                            errors.append(f"care_plan.medicines[{index}].{key} must be a string")
         else:
             errors.append("care_plan.medicines must be an array")
         follow_ups = care_plan.get("follow_ups")
@@ -343,15 +327,11 @@ def _prediction_errors(prediction: Any, expected_id: str | None = None) -> list[
                 if isinstance(item, dict):
                     for key in _FOLLOW_UP_KEYS - {"bring"}:
                         if not isinstance(item.get(key), str):
-                            errors.append(
-                                f"care_plan.follow_ups[{index}].{key} must be a string"
-                            )
+                            errors.append(f"care_plan.follow_ups[{index}].{key} must be a string")
                     date_value = item.get("date")
                     if isinstance(date_value, str) and date_value:
                         if re.fullmatch(r"\d{4}-\d{2}-\d{2}", date_value) is None:
-                            errors.append(
-                                f"care_plan.follow_ups[{index}].date must use YYYY-MM-DD"
-                            )
+                            errors.append(f"care_plan.follow_ups[{index}].date must use YYYY-MM-DD")
                         else:
                             try:
                                 datetime.strptime(date_value, "%Y-%m-%d")
@@ -377,9 +357,7 @@ def _prediction_errors(prediction: Any, expected_id: str | None = None) -> list[
             "other_advice",
         ):
             values = care_plan.get(field)
-            if not isinstance(values, list) or not all(
-                isinstance(value, str) for value in values
-            ):
+            if not isinstance(values, list) or not all(isinstance(value, str) for value in values):
                 errors.append(f"care_plan.{field} must be an array of strings")
         if not isinstance(care_plan.get("continue_previous_medications"), bool):
             errors.append("care_plan.continue_previous_medications must be a boolean")
@@ -444,8 +422,7 @@ def check_submission_file(path: Path, split: str = "test") -> list[str]:
                 if summary_id not in expected_counts:
                     errors.append(f"line {line_number} has unexpected summary_id {summary_id!r}")
             errors.extend(
-                f"line {line_number}: {message}"
-                for message in _prediction_errors(prediction)
+                f"line {line_number}: {message}" for message in _prediction_errors(prediction)
             )
 
     for summary_id, count in seen.items():
@@ -492,27 +469,18 @@ def _read_existing_predictions(
                     f"cannot resume {path}: line {line_number} is malformed JSON"
                 ) from error
             if not isinstance(prediction, dict):
-                raise ValueError(
-                    f"cannot resume {path}: line {line_number} must be a JSON object"
-                )
+                raise ValueError(f"cannot resume {path}: line {line_number} must be a JSON object")
             summary_id = prediction.get("summary_id")
             if not isinstance(summary_id, str) or not summary_id:
-                raise ValueError(
-                    f"cannot resume {path}: line {line_number} has no summary_id"
-                )
+                raise ValueError(f"cannot resume {path}: line {line_number} has no summary_id")
             if summary_id not in expected_ids:
-                raise ValueError(
-                    f"cannot resume {path}: unexpected summary_id {summary_id!r}"
-                )
+                raise ValueError(f"cannot resume {path}: unexpected summary_id {summary_id!r}")
             if summary_id in existing_ids:
-                raise ValueError(
-                    f"cannot resume {path}: duplicate summary_id {summary_id!r}"
-                )
+                raise ValueError(f"cannot resume {path}: duplicate summary_id {summary_id!r}")
             errors = _prediction_errors(prediction, summary_id)
             if errors:
                 raise ValueError(
-                    f"cannot resume {path}: line {line_number} is invalid: "
-                    + "; ".join(errors)
+                    f"cannot resume {path}: line {line_number} is invalid: " + "; ".join(errors)
                 )
             existing_ids.add(summary_id)
     return existing_ids, previous_line_ended
@@ -588,8 +556,7 @@ def export_submission(
                     )
                     prediction = _minimal_prediction(summary_id)
                 stream.write(
-                    json.dumps(prediction, ensure_ascii=False, separators=(",", ":"))
-                    + "\n"
+                    json.dumps(prediction, ensure_ascii=False, separators=(",", ":")) + "\n"
                 )
                 stream.flush()
                 if index % 25 == 0:

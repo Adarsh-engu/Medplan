@@ -55,12 +55,12 @@ pytest
 ruff check .
 ```
 
-The discharge summary in `samples/discharge_001.txt` is synthetic and contains
-no real patient data.
+The synthetic discharge summary used by regression tests is
+`tests/fixtures/discharge_001.txt`; its patient and hospital are invented.
 
 ## Telugu rendering
 
-Use `python -m medplain run samples/discharge_001.txt --lang te` to print both
+Use `python -m medplain run tests/fixtures/discharge_001.txt --lang te` to print both
 the English and Telugu renderings. Translation uses one JSON-array completion for
 all uncached strings in the plan, with per-string fallback if the batch response
 is malformed. Successful translations are cached in `.cache/translate/`.
@@ -134,5 +134,4 @@ python -m uvicorn medplain.web:app --reload
 
 Open `http://127.0.0.1:8000` in your browser. The form accepts pasted text or
 a `.txt` upload and shows English and Telugu results, coverage, and the final
-verdict. The app uses the configured local LLM backend; make sure it is running
-and that `LLM_BASE_URL` and `LLM_MODEL` are set if you do not use the defaults.
+verdict. Configure provider credentials and models in `.env`.

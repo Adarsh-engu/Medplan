@@ -29,14 +29,14 @@ git diff --check
 Run extraction and English rendering:
 
 ```powershell
-python -m medplain run samples\discharge_001.txt
+python -m medplain run tests\fixtures\discharge_001.txt
 ```
 
 Run with Telugu translation; `--debug` prints the raw extraction response:
 
 ```powershell
-python -m medplain run samples\discharge_001.txt --lang te
-python -m medplain run samples\discharge_001.txt --lang te --debug
+python -m medplain run tests\fixtures\discharge_001.txt --lang te
+python -m medplain run tests\fixtures\discharge_001.txt --lang te --debug
 ```
 
 Start the web app:
@@ -55,7 +55,7 @@ Open `http://127.0.0.1:8000`. The app accepts pasted summary text or a `.txt` up
 |-- README.md                    # User-facing setup and usage (some model details need updating)
 |-- PLAN.md                      # This engineering handoff
 |-- pyproject.toml               # Python >=3.11, dependencies, packaging, pytest and Ruff config
-|-- samples/                     # Synthetic discharge summaries used for examples and regression work
+|-- tests/fixtures/              # Fully invented synthetic discharge summaries for regression tests
 |-- src/medplain/
 |   |-- __init__.py              # Package metadata/docstring
 |   |-- __main__.py              # Enables `python -m medplain`

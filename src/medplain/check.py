@@ -5,7 +5,9 @@ from dataclasses import dataclass
 
 from medplain.planner import (
     Segment,
+    _is_heading,
     frequency_is_grounded,
+    instruction_bearing_segment_ids,
     labelled_section_categories,
     number_segments,
 )
@@ -51,6 +53,10 @@ class FaithfulnessReport:
     used_segment_ids: tuple[str, ...]
     unused_segments: tuple[Segment, ...]
     unused_safety_segments: tuple[Segment, ...]
+    instruction_segment_count: int
+    used_instruction_segment_ids: tuple[str, ...]
+    unused_instruction_segments: tuple[Segment, ...]
+    clinical_history_segments: tuple[Segment, ...]
     missing_required_sections: tuple[str, ...] = ()
     translation_review_reasons: tuple[str, ...] = ()
 
@@ -69,7 +75,11 @@ class FaithfulnessReport:
 
     @property
     def coverage_summary(self) -> str:
-        return f"Coverage: {len(self.used_segment_ids)}/{self.segment_count} source segments used"
+        return (
+            "Coverage: "
+            f"{len(self.used_instruction_segment_ids)}/{self.instruction_segment_count} "
+            "instruction-bearing source segments used"
+        )
 
     @property
     def status(self) -> str:
@@ -84,8 +94,7 @@ class FaithfulnessReport:
         if self.unverified_tokens:
             reasons.append(f"unverified tokens: {', '.join(self.unverified_tokens)}")
         reasons.extend(
-            f"unused safety sentence: {segment.text}"
-            for segment in self.unused_safety_segments
+            f"unused safety sentence: {segment.text}" for segment in self.unused_safety_segments
         )
         return f"FLAGGED ({'; '.join(reasons)})"
 
@@ -177,6 +186,7 @@ def check_faithfulness(
             verify(condition.text, condition.source_quote)
 
     segments = number_segments(source_text)
+    instruction_ids = instruction_bearing_segment_ids(segments)
     source_section_categories = labelled_section_categories(segments)
     section_content = {
         "instructions": bool(plan.instructions),
@@ -190,9 +200,7 @@ def check_faithfulness(
         missing_required.append("medications")
     for category, labels in source_section_categories.items():
         if not section_content[category]:
-            missing_required.extend(
-                label.replace("_", " ").title() for label in sorted(labels)
-            )
+            missing_required.extend(label.replace("_", " ").title() for label in sorted(labels))
 
     all_quotes = [
         plan.diagnosis_summary.source_quote,
@@ -203,6 +211,9 @@ def check_faithfulness(
         *(diet.source_quote for diet in plan.diet),
         *(instruction.source_quote for instruction in plan.instructions),
         *(condition.source_quote for condition in plan.condition_on_discharge),
+        *(item.source_quote for item in plan.stop_medicines),
+        *(item.source_quote for item in plan.wound_care),
+        *(item.source_quote for item in plan.other_advice),
     ]
     safety_quotes = [
         *(medication.source_quote for medication in plan.medications),
@@ -210,6 +221,9 @@ def check_faithfulness(
         *(follow_up.source_quote for follow_up in plan.follow_ups),
         *(instruction.source_quote for instruction in plan.instructions),
         *(condition.source_quote for condition in plan.condition_on_discharge),
+        *(item.source_quote for item in plan.stop_medicines),
+        *(item.source_quote for item in plan.wound_care),
+        *(item.source_quote for item in plan.other_advice),
     ]
     used_ids: set[str] = set()
     safety_used_ids: set[str] = set()
@@ -228,12 +242,47 @@ def check_faithfulness(
     for quote in safety_quotes:
         mark_quote_used(quote, safety_used_ids)
 
+    instruction_quotes = [medication.source_quote for medication in plan.medications]
+    for item in [
+        *plan.warnings,
+        *plan.follow_ups,
+        *plan.lifestyle_advice,
+        *plan.diet,
+        *plan.instructions,
+        *plan.condition_on_discharge,
+        *plan.stop_medicines,
+        *plan.wound_care,
+        *plan.other_advice,
+    ]:
+        if getattr(item, "diagnostic", False):
+            continue
+        text = getattr(item, "text", None) or getattr(item, "instruction", "")
+        if text and _matches_source(text, item.source_quote):
+            instruction_quotes.append(item.source_quote)
+    for quote in instruction_quotes:
+        mark_quote_used(quote, instruction_ids)
+
     for number in _NUMBER_PATTERN.findall(rendered_text):
         is_quoted = any(_contains_number(number, quote) for quote in all_quotes)
         if not is_quoted and number not in unverified:
             unverified.append(number)
 
     unused_segments = tuple(segment for segment in segments if segment.id not in used_ids)
+    used_instruction_ids = tuple(
+        segment.id
+        for segment in segments
+        if segment.id in instruction_ids and segment.id in used_ids
+    )
+    unused_instruction_segments = tuple(
+        segment
+        for segment in segments
+        if segment.id in instruction_ids and segment.id not in used_ids
+    )
+    clinical_history_segments = tuple(
+        segment
+        for segment in segments
+        if segment.id not in instruction_ids and not _is_heading(segment)
+    )
     unused_safety_segments = tuple(
         segment
         for segment in segments
@@ -253,6 +302,10 @@ def check_faithfulness(
         used_segment_ids=tuple(segment.id for segment in segments if segment.id in used_ids),
         unused_segments=unused_segments,
         unused_safety_segments=unused_safety_segments,
+        instruction_segment_count=len(instruction_ids),
+        used_instruction_segment_ids=used_instruction_ids,
+        unused_instruction_segments=unused_instruction_segments,
+        clinical_history_segments=clinical_history_segments,
         missing_required_sections=tuple(missing_required),
         translation_review_reasons=translation_review_reasons,
     )
