@@ -83,6 +83,29 @@ def test_checker_verifies_rendered_facts() -> None:
     assert report.unused_segments == ()
 
 
+def test_duration_uses_for_and_visit_timing_is_not_duplicated() -> None:
+    plan = make_plan()
+    medications = list(plan.medications)
+    medications[0] = medications[0].model_copy(
+        update={"duration_days": 7, "duration_text": "one week"}
+    )
+    follow_ups = list(plan.follow_ups)
+    follow_ups[0] = follow_ups[0].model_copy(
+        update={
+            "instruction": "See your primary care clinician in 2 weeks.",
+            "when": "in 2 weeks",
+        }
+    )
+
+    rendered = render_english(
+        plan.model_copy(update={"medications": medications, "follow_ups": follow_ups})
+    )
+
+    assert "- Metformin: Take 500 mg twice daily with food for one week." in rendered
+    assert "- See your primary care clinician in 2 weeks." in rendered
+    assert "- In 2 weeks:" not in rendered
+
+
 def test_missing_warning_flags_unused_safety_sentence() -> None:
     plan = make_plan().model_copy(update={"warnings": []})
 
@@ -109,9 +132,53 @@ def test_checker_flags_number_missing_from_source_quotes() -> None:
     assert report.status.startswith("FLAGGED")
 
 
-def test_empty_sections_prompt_original_summary_check() -> None:
+def test_checker_accepts_rendered_digit_matching_source_number_word() -> None:
+    plan = make_plan()
+    medication = plan.medications[0].model_copy(
+        update={
+            "name": "Combivent",
+            "dose": None,
+            "frequency": "every 4 hours",
+            "with_food": None,
+            "source_quote": "Combivent every four hours.",
+        }
+    )
+    plan = plan.model_copy(update={"medications": [medication, *plan.medications[1:]]})
+    source = f"{SOURCE_TEXT} Combivent every four hours."
+
+    report = check_faithfulness(plan, render_english(plan), source)
+
+    assert report.verified
+
+
+def test_empty_sections_are_not_rendered_or_filled_with_placeholders() -> None:
     plan = make_plan().model_copy(update={"warnings": [], "follow_ups": [], "lifestyle_advice": []})
 
     rendered = render_english(plan)
 
-    assert rendered.count("- Not extracted, check the original summary.") == 3
+    assert "Not extracted" not in rendered
+    assert "Watch out for" not in rendered
+    assert "Your next visit" not in rendered
+    assert "Daily habits" not in rendered
+
+
+def test_missing_required_labeled_section_means_needs_review() -> None:
+    plan = make_plan().model_copy(update={"diet": []})
+    source = f"{SOURCE_TEXT}\nDIET:, Regular."
+
+    report = check_faithfulness(plan, render_english(plan), source)
+
+    assert report.needs_review
+    assert not report.verified
+    assert report.status.startswith("NEEDS REVIEW")
+    assert "Diet" in report.missing_required_sections
+
+
+def test_plan_without_any_medication_means_needs_review() -> None:
+    plan = make_plan().model_copy(update={"medications": []})
+
+    report = check_faithfulness(plan, render_english(plan), SOURCE_TEXT)
+
+    assert report.needs_review
+    assert not report.verified
+    assert "medications" in report.missing_required_sections

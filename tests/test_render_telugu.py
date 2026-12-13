@@ -98,8 +98,7 @@ def test_telugu_renderer_matches_discharge_sample_golden_output() -> None:
         "- మూల వాక్యం: Seek urgent care for chest pain or difficulty breathing. "
         "(needs_translation_review)\n"
         "\nతదుపరి సందర్శన\n"
-        "- 2 వారాల్లో\n"
-        "  మూల వాక్యం: See your primary care clinician in 2 weeks to review "
+        "- మూల వాక్యం: See your primary care clinician in 2 weeks to review "
         "blood sugar readings and\nmedications. (needs_translation_review)\n"
         "\nరోజువారీ అలవాట్లు\n"
         "- మూల వాక్యం: Choose balanced meals, limit sugary drinks, and take a short "
@@ -134,6 +133,19 @@ def test_telugu_render_keeps_same_numbers_as_english_and_passes_number_check() -
         check_text_fields=False,
     )
     assert not report.unverified_tokens
+
+
+def test_empty_telugu_sections_are_omitted_without_placeholders() -> None:
+    plan = discharge_plan().model_copy(
+        update={"warnings": [], "follow_ups": [], "lifestyle_advice": []}
+    )
+
+    rendered = render_telugu(plan)
+
+    assert "వివరాలు లేవు" not in rendered
+    assert "జాగ్రత్తగా ఉండండి" not in rendered
+    assert "తదుపరి సందర్శన" not in rendered
+    assert "రోజువారీ అలవాట్లు" not in rendered
 
 
 def test_machine_translated_items_are_marked_in_english_and_telugu() -> None:

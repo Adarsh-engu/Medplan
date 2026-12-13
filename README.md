@@ -91,3 +91,22 @@ else:
 
 Invalid model output is retried once. If it still fails validation, the planner
 returns `NeedsReview` with the final raw model output.
+
+## Web interface
+
+Install the web dependencies on Windows (or any supported platform):
+
+```powershell
+python -m pip install -e ".[dev,web]"
+```
+
+Start the local app with this exact command:
+
+```powershell
+python -m uvicorn medplain.web:app --reload
+```
+
+Open `http://127.0.0.1:8000` in your browser. The form accepts pasted text or
+a `.txt` upload and shows English and Telugu results, coverage, and the final
+verdict. The app uses the configured local LLM backend; make sure it is running
+and that `LLM_BASE_URL` and `LLM_MODEL` are set if you do not use the defaults.

@@ -177,13 +177,14 @@ def translate_plan_items(
     }
     translated: dict[str, TranslationResult] = {
         translation_key("diagnosis_summary"): translate_text(
-            plan.diagnosis_summary.source_quote,
+            plan.diagnosis_summary.text,
             keep_words=normalized_keep_words,
             client=client,
         )
     }
 
-    for index, warning in enumerate(plan.warnings):
+    patient_warnings = [warning for warning in plan.warnings if not warning.diagnostic]
+    for index, warning in enumerate(patient_warnings):
         translated[translation_key("warning", index)] = translate_text(
             warning.source_quote,
             keep_words=normalized_keep_words,
@@ -195,9 +196,27 @@ def translate_plan_items(
             keep_words=normalized_keep_words,
             client=client,
         )
+    for index, instruction in enumerate(plan.instructions):
+        translated[translation_key("instruction", index)] = translate_text(
+            instruction.source_quote,
+            keep_words=normalized_keep_words,
+            client=client,
+        )
     for index, advice in enumerate(plan.lifestyle_advice):
         translated[translation_key("lifestyle_advice", index)] = translate_text(
             advice.source_quote,
+            keep_words=normalized_keep_words,
+            client=client,
+        )
+    for index, diet in enumerate(plan.diet):
+        translated[translation_key("diet", index)] = translate_text(
+            diet.source_quote,
+            keep_words=normalized_keep_words,
+            client=client,
+        )
+    for index, condition in enumerate(plan.condition_on_discharge):
+        translated[translation_key("condition_on_discharge", index)] = translate_text(
+            condition.source_quote,
             keep_words=normalized_keep_words,
             client=client,
         )

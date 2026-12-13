@@ -21,12 +21,19 @@ def main(argv: list[str] | None = None) -> int:
     run_command.add_argument("summary", type=Path, help="path to a discharge summary text file")
     run_command.add_argument("--lang", choices=["en", "te"], default="en")
     run_command.add_argument("--translate", action="store_true")
+    run_command.add_argument("--debug", action="store_true")
     args = parser.parse_args(argv)
     if args.translate and args.lang != "te":
         parser.error("--translate requires --lang te")
 
     source_text = args.summary.read_text(encoding="utf-8")
-    result = extract_care_plan(source_text)
+    if args.debug:
+        result = extract_care_plan(
+            source_text,
+            raw_output_callback=_print_raw_ollama_string,
+        )
+    else:
+        result = extract_care_plan(source_text)
     print("JSON plan")
     if isinstance(result, NeedsReview):
         print("(unavailable: planner output needs review)")
@@ -73,3 +80,10 @@ def _print_report(report: FaithfulnessReport) -> None:
     else:
         print("(none)")
     print(report.status)
+
+
+def _print_raw_ollama_string(raw_output: str) -> None:
+    sys.stdout.write("RAW OLLAMA STRING\n")
+    sys.stdout.write(raw_output)
+    if not raw_output.endswith("\n"):
+        sys.stdout.write("\n")

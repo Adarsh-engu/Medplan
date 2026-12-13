@@ -9,6 +9,11 @@ Requires-Dist: pydantic<3,>=2.7
 Provides-Extra: dev
 Requires-Dist: pytest>=8.0; extra == "dev"
 Requires-Dist: ruff>=0.5; extra == "dev"
+Provides-Extra: web
+Requires-Dist: fastapi>=0.115; extra == "web"
+Requires-Dist: uvicorn[standard]>=0.29; extra == "web"
+Requires-Dist: jinja2>=3.1; extra == "web"
+Requires-Dist: python-multipart>=0.0.9; extra == "web"
 
 # medplain
 
@@ -70,6 +75,20 @@ ruff check .
 The discharge summary in `samples/discharge_001.txt` is synthetic and contains
 no real patient data.
 
+## Telugu rendering
+
+Use `python -m medplain run samples/discharge_001.txt --lang te` to print both
+the English and deterministic Telugu renderings. Add `--translate` to translate
+free-text items one at a time with the configured OpenAI-compatible backend;
+`LLM_TRANSLATE_MODEL` selects the translation model and defaults to `LLM_MODEL`.
+Unsupported medication phrases are shown in brackets and marked `needs_review`.
+Without `--translate`, free-text items show their original source sentence and
+are marked `needs_translation_review`.
+
+Machine-translated lines are marked `machine translated, please verify`.
+
+Every Telugu string must be reviewed by a native speaker before use.
+
 ## Extract with an LLM
 
 `extract_care_plan` uses an OpenAI-compatible chat completions API. By default,
@@ -89,3 +108,22 @@ else:
 
 Invalid model output is retried once. If it still fails validation, the planner
 returns `NeedsReview` with the final raw model output.
+
+## Web interface
+
+Install the web dependencies on Windows (or any supported platform):
+
+```powershell
+python -m pip install -e ".[dev,web]"
+```
+
+Start the local app with this exact command:
+
+```powershell
+python -m uvicorn medplain.web:app --reload
+```
+
+Open `http://127.0.0.1:8000` in your browser. The form accepts pasted text or
+a `.txt` upload and shows English and Telugu results, coverage, and the final
+verdict. The app uses the configured local LLM backend; make sure it is running
+and that `LLM_BASE_URL` and `LLM_MODEL` are set if you do not use the defaults.

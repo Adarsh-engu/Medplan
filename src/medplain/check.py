@@ -3,11 +3,30 @@
 import re
 from dataclasses import dataclass
 
-from medplain.planner import Segment, number_segments
+from medplain.planner import (
+    Segment,
+    frequency_is_grounded,
+    labelled_section_categories,
+    number_segments,
+)
 from medplain.safety import SAFETY_CUE
 from medplain.schema import CarePlan
 
 _NUMBER_PATTERN = re.compile(r"\d+(?:[.,:/-]\d+)*")
+_NUMBER_WORDS = {
+    "1": "one",
+    "2": "two",
+    "3": "three",
+    "4": "four",
+    "5": "five",
+    "6": "six",
+    "7": "seven",
+    "8": "eight",
+    "9": "nine",
+    "10": "ten",
+    "11": "eleven",
+    "12": "twelve",
+}
 
 
 @dataclass(frozen=True)
@@ -19,10 +38,19 @@ class FaithfulnessReport:
     used_segment_ids: tuple[str, ...]
     unused_segments: tuple[Segment, ...]
     unused_safety_segments: tuple[Segment, ...]
+    missing_required_sections: tuple[str, ...] = ()
 
     @property
     def verified(self) -> bool:
-        return not self.unverified_tokens and not self.unused_safety_segments
+        return (
+            not self.unverified_tokens
+            and not self.unused_safety_segments
+            and not self.missing_required_sections
+        )
+
+    @property
+    def needs_review(self) -> bool:
+        return bool(self.missing_required_sections)
 
     @property
     def coverage_summary(self) -> str:
@@ -32,6 +60,9 @@ class FaithfulnessReport:
     def status(self) -> str:
         if self.verified:
             return "VERIFIED"
+        if self.needs_review:
+            missing = ", ".join(self.missing_required_sections)
+            return f"NEEDS REVIEW (required content missing: {missing})"
         reasons = []
         if self.unverified_tokens:
             reasons.append(f"unverified tokens: {', '.join(self.unverified_tokens)}")
@@ -47,7 +78,10 @@ def _normalize(value: str) -> str:
 
 
 def _contains_number(number: str, text: str) -> bool:
-    return re.search(rf"(?<!\d){re.escape(number)}(?!\d)", text) is not None
+    if re.search(rf"(?<!\d){re.escape(number)}(?!\d)", text) is not None:
+        return True
+    number_word = _NUMBER_WORDS.get(number)
+    return bool(number_word and re.search(rf"\b{number_word}\b", text, re.IGNORECASE))
 
 
 def check_faithfulness(
@@ -61,7 +95,7 @@ def check_faithfulness(
     unverified: list[str] = []
     normalized_render = _normalize(rendered_text)
 
-    def verify(value: str, source_quote: str) -> None:
+    def verify(value: str | None, source_quote: str) -> None:
         if value and _normalize(value) not in _normalize(source_quote) and value not in unverified:
             unverified.append(value)
 
@@ -69,18 +103,28 @@ def check_faithfulness(
         verify(medication.name, medication.source_quote)
         verify(medication.dose, medication.source_quote)
         for value in (medication.name, medication.dose):
+            if value is None:
+                continue
             if _normalize(value) not in normalized_render and value not in unverified:
                 unverified.append(value)
-        verify(medication.frequency, medication.source_quote)
+        if medication.frequency is not None and not frequency_is_grounded(
+            medication.frequency, medication.source_quote
+        ):
+            if medication.frequency not in unverified:
+                unverified.append(medication.frequency)
+        if medication.route is not None:
+            verify(medication.route, medication.source_quote)
         if medication.with_food is True:
             verify("with food", medication.source_quote)
         elif medication.with_food is False:
             verify("without food", medication.source_quote)
-        if medication.duration_days is not None:
+        if medication.duration_text is not None:
+            verify(medication.duration_text, medication.source_quote)
+        elif medication.duration_days is not None:
             verify(str(medication.duration_days), medication.source_quote)
 
     for warning in plan.warnings:
-        if check_text_fields:
+        if check_text_fields and not warning.diagnostic:
             verify(warning.text, warning.source_quote)
 
     for follow_up in plan.follow_ups:
@@ -89,9 +133,35 @@ def check_faithfulness(
         if follow_up.when is not None:
             verify(follow_up.when, follow_up.source_quote)
 
+    for instruction in plan.instructions:
+        if check_text_fields:
+            verify(instruction.text, instruction.source_quote)
+
     if check_text_fields:
         for advice in plan.lifestyle_advice:
             verify(advice.text, advice.source_quote)
+        for diet in plan.diet:
+            verify(diet.text, diet.source_quote)
+        for condition in plan.condition_on_discharge:
+            verify(condition.text, condition.source_quote)
+
+    segments = number_segments(source_text)
+    source_section_categories = labelled_section_categories(segments)
+    section_content = {
+        "instructions": bool(plan.instructions),
+        "lifestyle_advice": bool(plan.lifestyle_advice),
+        "diet": bool(plan.diet),
+        "follow_ups": bool(plan.follow_ups),
+        "condition_on_discharge": bool(plan.condition_on_discharge),
+    }
+    missing_required = []
+    if not plan.medications:
+        missing_required.append("medications")
+    for category, labels in source_section_categories.items():
+        if not section_content[category]:
+            missing_required.extend(
+                label.replace("_", " ").title() for label in sorted(labels)
+            )
 
     all_quotes = [
         plan.diagnosis_summary.source_quote,
@@ -99,13 +169,17 @@ def check_faithfulness(
         *(warning.source_quote for warning in plan.warnings),
         *(follow_up.source_quote for follow_up in plan.follow_ups),
         *(advice.source_quote for advice in plan.lifestyle_advice),
+        *(diet.source_quote for diet in plan.diet),
+        *(instruction.source_quote for instruction in plan.instructions),
+        *(condition.source_quote for condition in plan.condition_on_discharge),
     ]
     safety_quotes = [
         *(medication.source_quote for medication in plan.medications),
-        *(warning.source_quote for warning in plan.warnings),
+        *(warning.source_quote for warning in plan.warnings if not warning.diagnostic),
         *(follow_up.source_quote for follow_up in plan.follow_ups),
+        *(instruction.source_quote for instruction in plan.instructions),
+        *(condition.source_quote for condition in plan.condition_on_discharge),
     ]
-    segments = number_segments(source_text)
     used_ids: set[str] = set()
     safety_used_ids: set[str] = set()
 
@@ -115,7 +189,7 @@ def check_faithfulness(
             return
         quote_end = quote_start + len(quote)
         for segment in segments:
-            if quote_start <= segment.start and segment.end <= quote_end:
+            if quote_start < segment.end and segment.start < quote_end:
                 target.add(segment.id)
 
     for quote in all_quotes:
@@ -148,4 +222,5 @@ def check_faithfulness(
         used_segment_ids=tuple(segment.id for segment in segments if segment.id in used_ids),
         unused_segments=unused_segments,
         unused_safety_segments=unused_safety_segments,
+        missing_required_sections=tuple(missing_required),
     )

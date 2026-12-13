@@ -1,0 +1,142 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>medplain - discharge summary</title>
+  <style>
+    :root {
+      color-scheme: light;
+      font-family: "Segoe UI", Arial, sans-serif;
+      color: #17212b;
+      background: #f3f6f8;
+    }
+    body { margin: 0; }
+    main { max-width: 1100px; margin: 0 auto; padding: 28px 20px 56px; }
+    h1 { margin: 0 0 8px; font-size: 1.8rem; }
+    .intro { margin: 0 0 24px; color: #526170; }
+    form, .panel, details, .error {
+      background: #fff;
+      border: 1px solid #d8e0e6;
+      border-radius: 10px;
+    }
+    form { padding: 18px; }
+    label { display: block; font-weight: 650; margin-bottom: 8px; }
+    textarea {
+      display: block;
+      width: 100%;
+      min-height: 190px;
+      box-sizing: border-box;
+      padding: 12px;
+      resize: vertical;
+      border: 1px solid #bcc8d1;
+      border-radius: 6px;
+      font: inherit;
+    }
+    .upload { margin: 16px 0; }
+    input[type="file"] { display: block; margin-top: 8px; }
+    button {
+      border: 0;
+      border-radius: 6px;
+      padding: 11px 18px;
+      color: #fff;
+      background: #145da0;
+      font: inherit;
+      font-weight: 650;
+      cursor: pointer;
+    }
+    button:disabled { background: #718395; cursor: wait; }
+    #loading { display: none; margin-left: 12px; color: #526170; }
+    .verdict {
+      margin: 26px 0 16px;
+      padding: 15px 18px;
+      border-radius: 8px;
+      font-size: 1.3rem;
+      font-weight: 750;
+    }
+    .verified { background: #e5f5ec; color: #17613a; }
+    .flagged { background: #fff0e8; color: #922f18; }
+    .error { margin-top: 24px; padding: 16px; color: #922f18; }
+    .panels { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 16px; }
+    .panel { min-width: 0; padding: 18px; }
+    .panel h2 { margin: 0 0 12px; font-size: 1.2rem; }
+    pre {
+      margin: 0;
+      white-space: pre-wrap;
+      overflow-wrap: anywhere;
+      font: inherit;
+      line-height: 1.55;
+    }
+    mark.unverified { background: #ffd166; color: #5a2600; font-weight: 750; }
+    .coverage { margin: 12px 0 0; color: #526170; font-size: .92rem; }
+    details { margin-top: 12px; padding: 13px 16px; }
+    summary { cursor: pointer; font-weight: 650; }
+    details pre { margin-top: 12px; }
+    @media (max-width: 720px) {
+      main { padding: 20px 14px 40px; }
+      .panels { grid-template-columns: 1fr; }
+    }
+  </style>
+</head>
+<body>
+<main>
+  <h1>medplain</h1>
+  <p class="intro">Turn a discharge summary into a care plan for review.</p>
+  <form method="post" enctype="multipart/form-data" id="summary-form">
+    <label for="summary-text">Paste discharge summary</label>
+    <textarea id="summary-text" name="summary_text" placeholder="Paste text here...">{{ source_text }}</textarea>
+    <div class="upload">
+      <label for="summary-file">Or upload a .txt file</label>
+      <input id="summary-file" name="summary_file" type="file" accept=".txt,text/plain">
+    </div>
+    <button id="submit-button" type="submit">Create care plan</button>
+    <span id="loading" role="status">Processing summary. This may take 30–90 seconds…</span>
+  </form>
+
+  {% if error %}
+  <div class="error" role="alert">{{ error }}</div>
+  {% endif %}
+
+  {% if result %}
+    <div class="verdict {{ 'verified' if result.verdict == 'VERIFIED' else 'flagged' }}"
+         role="status">{{ result.verdict }}</div>
+    {% if result.needs_review %}
+      <div class="error">The model output needs review. Raw output is shown below.</div>
+      <details>
+        <summary>Raw model output</summary>
+        <pre>{{ result.raw_model_output }}</pre>
+      </details>
+    {% else %}
+      <div class="panels">
+        <section class="panel">
+          <h2>English</h2>
+          <pre>{{ result.english_html }}</pre>
+          <p class="coverage">{{ result.english_coverage }}</p>
+        </section>
+        <section class="panel">
+          <h2>తెలుగు</h2>
+          <pre>{{ result.telugu_html }}</pre>
+          <p class="coverage">{{ result.telugu_coverage }}</p>
+        </section>
+      </div>
+      <details>
+        <summary>Care plan JSON</summary>
+        <pre>{{ result.plan_json }}</pre>
+      </details>
+      <details>
+        <summary>Source summary</summary>
+        <pre>{{ result.source_text }}</pre>
+      </details>
+    {% endif %}
+  {% endif %}
+</main>
+<script>
+  document.getElementById("summary-form").addEventListener("submit", function () {
+    const button = document.getElementById("submit-button");
+    button.disabled = true;
+    button.textContent = "Working…";
+    document.getElementById("loading").style.display = "inline";
+  });
+</script>
+</body>
+</html>

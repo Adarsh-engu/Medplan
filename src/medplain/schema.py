@@ -30,9 +30,11 @@ class Medication(SourceQuotedModel):
     """A medication instruction from a discharge summary."""
 
     name: str = Field(min_length=1)
-    dose: str = Field(min_length=1)
-    frequency: str = Field(min_length=1)
+    dose: str | None = None
+    frequency: str | None = None
     duration_days: int | None = None
+    duration_text: str | None = None
+    route: str | None = None
     with_food: bool | None = None
 
 
@@ -40,6 +42,7 @@ class WarningItem(SourceQuotedModel):
     """A warning or symptom requiring attention."""
 
     text: str = Field(min_length=1)
+    diagnostic: bool = Field(default=False, exclude=True)
 
 
 class FollowUp(SourceQuotedModel):
@@ -59,3 +62,6 @@ class CarePlan(BaseModel):
     warnings: list[WarningItem]
     follow_ups: list[FollowUp]
     lifestyle_advice: list[QuotedText]
+    instructions: list[QuotedText] = Field(default_factory=list)
+    condition_on_discharge: list[QuotedText] = Field(default_factory=list)
+    diet: list[QuotedText] = Field(default_factory=list)

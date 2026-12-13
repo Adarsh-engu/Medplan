@@ -1,10 +1,14 @@
-import json
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
 from unittest.mock import MagicMock
 
-from medplain.planner import NeedsReview, extract_care_plan, number_segments
+from medplain.planner import (
+    extract_care_plan,
+    find_medication_lines,
+    number_segments,
+    parse_medication_segment,
+)
 from medplain.schema import CarePlan
 
 
@@ -22,67 +26,14 @@ def source_ids_for(summary: str, phrase: str) -> list[str]:
     raise AssertionError(f"Could not find phrase in summary segments: {phrase}")
 
 
-def valid_plan(summary: str) -> dict[str, Any]:
-    return {
-        "diagnosis_summary": {
-            "text": "Type 2 diabetes mellitus, newly diagnosed, with hyperglycemia.",
-            "source_ids": source_ids_for(
-                summary, "Type 2 diabetes mellitus, newly diagnosed, with hyperglycemia."
-            ),
-        },
-        "medications": [
-            {
-                "name": "Metformin",
-                "dose": "500 mg",
-                "frequency": "twice daily",
-                "duration_days": None,
-                "with_food": True,
-                "source_ids": source_ids_for(summary, "Metformin 500 mg by mouth twice daily"),
-            },
-            {
-                "name": "Amlodipine",
-                "dose": "5 mg",
-                "frequency": "once daily",
-                "duration_days": None,
-                "with_food": None,
-                "source_ids": source_ids_for(
-                    summary, "Amlodipine 5 mg by mouth once daily for blood pressure"
-                ),
-            },
-        ],
-        "warnings": [
-            {
-                "text": (
-                    "Call your clinician for persistent vomiting or unusually "
-                    "high home blood sugar."
-                ),
-                "source_ids": source_ids_for(
-                    summary,
-                    "Call your clinician for persistent vomiting or unusually "
-                    "high home blood sugar.",
-                ),
-            }
-        ],
-        "follow_ups": [
-            {
-                "instruction": "See your primary care clinician to review blood sugar readings.",
-                "when": "in 2 weeks",
-                "source_ids": source_ids_for(
-                    summary, "See your primary care clinician in 2 weeks"
-                ),
-            }
-        ],
-        "lifestyle_advice": [
-            {
-                "text": (
-                    "Choose balanced meals, limit sugary drinks, and take a short walk most days."
-                ),
-                "source_ids": source_ids_for(
-                    summary, "Choose balanced meals, limit sugary drinks, and take a short walk"
-                ),
-            }
-        ],
-    }
+def diagnosis_reply(summary: str, text: str = "The discharge diagnoses are summarized.") -> str:
+    diagnosis_ids = [
+        segment.id
+        for segment in number_segments(summary)
+        if "diagnos" in segment.text.casefold()
+    ]
+    citation_text = " ".join(f"[{segment_id}]" for segment_id in diagnosis_ids[:2])
+    return f"{text} {citation_text}".strip()
 
 
 def mock_client(*outputs: str) -> MagicMock:
@@ -96,7 +47,7 @@ def mock_client(*outputs: str) -> MagicMock:
 
 def test_extracts_valid_care_plan_from_sample_using_segment_ids() -> None:
     summary = discharge_summary()
-    client = mock_client(json.dumps(valid_plan(summary)))
+    client = mock_client(diagnosis_reply(summary))
 
     result = extract_care_plan(summary, client=client)
 
@@ -105,66 +56,56 @@ def test_extracts_valid_care_plan_from_sample_using_segment_ids() -> None:
     assert result.medications[0].source_quote in summary
     assert "Metformin 500 mg" in result.medications[0].source_quote
     request = client.chat.completions.create.call_args.kwargs
-    assert request["response_format"]["type"] == "json_schema"
-    assert "source_ids" in json.dumps(request["response_format"]["json_schema"]["schema"])
+    assert "response_format" not in request
     assert request["temperature"] == 0
     assert "S1:" in request["messages"][1]["content"]
-    assert "do not copy or paraphrase" in request["messages"][0]["content"].lower()
+    assert "two to three sentences" in request["messages"][0]["content"].lower()
+    assert "plain prose" in request["messages"][0]["content"].lower()
 
 
-def test_retries_wrong_segment_id_then_returns_plan() -> None:
+def test_diagnosis_summary_is_plain_text_with_inline_segment_ids() -> None:
     summary = discharge_summary()
-    invalid_plan = valid_plan(summary)
-    invalid_plan["diagnosis_summary"]["source_ids"] = ["S9999"]
-    client = mock_client(json.dumps(invalid_plan), json.dumps(valid_plan(summary)))
+    reply = diagnosis_reply(summary, "Type 2 diabetes mellitus was newly diagnosed.")
+    client = mock_client(reply)
 
     result = extract_care_plan(summary, client=client)
 
     assert isinstance(result, CarePlan)
-    assert client.chat.completions.create.call_count == 2
-    retry_prompt = client.chat.completions.create.call_args_list[1].kwargs["messages"][1][
-        "content"
-    ]
-    assert "diagnosis_summary.source_ids" in retry_prompt
-    assert "unknown segment ID(s): S9999" in retry_prompt
+    assert client.chat.completions.create.call_count == 1
+    assert result.diagnosis_summary.text == "Type 2 diabetes mellitus was newly diagnosed."
+    assert result.diagnosis_summary.source_quote in summary
 
 
-def test_empty_text_is_filled_from_resolved_segment() -> None:
+def test_raw_output_callback_receives_exact_diagnosis_text() -> None:
     summary = discharge_summary()
-    invalid_plan = valid_plan(summary)
-    invalid_plan["diagnosis_summary"]["text"] = ""
-    client = mock_client(json.dumps(invalid_plan), json.dumps(valid_plan(summary)))
+    raw_outputs = [diagnosis_reply(summary)]
+    raw_outputs_seen: list[str] = []
+
+    result = extract_care_plan(
+        summary,
+        client=mock_client(*raw_outputs),
+        raw_output_callback=lambda raw: raw_outputs_seen.append(raw),
+    )
+
+    assert isinstance(result, CarePlan)
+    assert raw_outputs_seen == raw_outputs
+
+
+def test_empty_diagnosis_response_uses_first_diagnosis_segments() -> None:
+    summary = discharge_summary()
+    client = mock_client("")
 
     result = extract_care_plan(summary, client=client)
 
     assert isinstance(result, CarePlan)
-    assert result.diagnosis_summary.text == result.diagnosis_summary.source_quote
+    assert result.diagnosis_summary.text.startswith("Type 2 diabetes mellitus")
+    assert result.diagnosis_summary.source_quote in summary
     assert client.chat.completions.create.call_count == 1
 
 
 def test_null_medication_fields_are_parsed_from_sample_segments() -> None:
     summary = discharge_summary()
-    model_output = {
-        "diagnosis_summary": {"text": "null", "source_ids": ["S8"]},
-        "medications": [
-            {
-                "name": "null",
-                "dose": "null",
-                "frequency": "null",
-                "source_ids": ["S11"],
-            },
-            {
-                "name": "null",
-                "dose": "null",
-                "frequency": "null",
-                "source_ids": ["S13"],
-            },
-        ],
-        "warnings": [],
-        "follow_ups": [],
-        "lifestyle_advice": [],
-    }
-    client = mock_client(json.dumps(model_output))
+    client = mock_client(diagnosis_reply(summary))
 
     result = extract_care_plan(summary, client=client)
 
@@ -173,18 +114,213 @@ def test_null_medication_fields_are_parsed_from_sample_segments() -> None:
         (medication.name, medication.dose, medication.frequency)
         for medication in result.medications
     ] == [
-        ("Metformin", "500 mg", "twice daily"),
+        ("Metformin", "500 mg", "twice a day"),
         ("Amlodipine", "5 mg", "once daily"),
     ]
 
 
+def test_all_detected_medications_are_built_without_model_medication_ids() -> None:
+    summary = (
+        "Diagnosis:\n"
+        "Type 2 diabetes.\n"
+        "Medications:\n"
+        "Tab Metformin 500 mg 1-0-1.\n"
+        "Tab Amlodipine 5 mg 1-0-0."
+    )
+    segments = number_segments(summary)
+    medication_sources = find_medication_lines(segments)
+    client = mock_client("Type 2 diabetes is listed as the diagnosis. [S2]")
+
+    result = extract_care_plan(summary, client=client)
+
+    assert isinstance(result, CarePlan)
+    assert [med.name for med in result.medications] == ["Metformin", "Amlodipine"]
+    assert result.medications[1].source_quote == "Tab Amlodipine 5 mg 1-0-0."
+    assert result.medications[1].frequency == "once daily"
+    assert medication_sources[0].name == "Metformin"
+    assert medication_sources[1].name == "Amlodipine"
+
+
+def test_tab_medication_dose_schedule_parses_as_twice_a_day() -> None:
+    segment = next(
+        segment
+        for segment in number_segments("Tab Metformin 500 mg 1-0-1")
+        if segment.text
+    )
+
+    parsed = parse_medication_segment(segment)
+
+    assert parsed is not None
+    assert parsed.name == "Metformin"
+    assert parsed.dose == "500 mg"
+    assert parsed.frequency == "twice a day"
+
+
+def test_form_prefix_preserves_multiword_drug_name_and_q8h() -> None:
+    segment = number_segments("Inj Insulin glargine 10 IU Q8H")[0]
+
+    parsed = parse_medication_segment(segment)
+
+    assert parsed is not None
+    assert parsed.name == "Insulin glargine"
+    assert parsed.dose == "10 IU"
+    assert parsed.frequency == "every 8 hours"
+
+
+def test_medication_frequency_parser_covers_abbreviations_and_schedules() -> None:
+    examples = {
+        "OD": "once daily",
+        "BD": "twice a day",
+        "BID": "twice a day",
+        "TDS": "three times daily",
+        "TID": "three times daily",
+        "QID": "four times daily",
+        "HS": "at night",
+        "Q6H": "every 6 hours",
+        "Q8H": "every 8 hours",
+        "every 8 hours": "every 8 hours",
+        "four times daily": "four times daily",
+        "1-0-1": "twice a day",
+        "1-0-0": "once daily",
+    }
+
+    for source_frequency, expected in examples.items():
+        segment = number_segments(f"Tab Medication 500 mg {source_frequency}")[0]
+        parsed = parse_medication_segment(segment)
+        assert parsed is not None
+        assert parsed.frequency == expected
+
+
+def test_medication_heading_scopes_two_listed_medicines_without_becoming_a_medication() -> None:
+    summary = (
+        "Type 2 diabetes.\n"
+        "DISCHARGE MEDICATIONS:\n"
+        "- Tab Metformin 500 mg 1-0-1\n"
+        "- Tab Amlodipine 5 mg 1-0-0"
+    )
+    segments = number_segments(summary)
+    result = extract_care_plan(
+        summary,
+        client=mock_client("Type 2 diabetes is the discharge diagnosis. [S1]"),
+    )
+
+    assert isinstance(result, CarePlan)
+    assert [med.name for med in result.medications] == ["Metformin", "Amlodipine"]
+    assert all("DISCHARGE MEDICATIONS" not in med.source_quote for med in result.medications)
+    assert [source.name for source in find_medication_lines(segments)] == [
+        "Metformin",
+        "Amlodipine",
+    ]
+
+
+def test_prose_mention_without_dose_is_not_a_medication_line() -> None:
+    segments = number_segments("The patient reports taking Lasix but gives no dose.")
+
+    assert find_medication_lines(segments) == []
+
+
+def test_medication_without_dose_is_kept_and_diagnostic_stays_out_of_render(
+    capsys: Any,
+) -> None:
+    from medplain.render_english import render_english
+    from medplain.render_telugu import render_telugu
+
+    summary = (
+        "Diagnosis:\nDiabetes.\nDISCHARGE MEDICATIONS:\n"
+        "Combivent nebulizer every four hours while awake for difficulty breathing.\n"
+        "guaifenesin long-acting one twice a day b.i.d."
+    )
+    result = extract_care_plan(
+        summary,
+        client=mock_client("Diabetes is the diagnosis. [S2]"),
+    )
+
+    assert isinstance(result, CarePlan)
+    assert [
+        (medication.name, medication.dose, medication.frequency)
+        for medication in result.medications
+    ] == [
+        ("Combivent", None, "every 4 hours"),
+        ("guaifenesin", None, "twice a day"),
+    ]
+    assert [warning.text for warning in result.warnings] == [
+        "Medication Combivent in source segment S4 has no parseable dose.",
+        "Medication guaifenesin in source segment S5 has no parseable dose.",
+    ]
+    assert all(warning.diagnostic for warning in result.warnings)
+    assert all(
+        "diagnostic" not in warning
+        for warning in result.model_dump()["warnings"]
+    )
+    assert "- Combivent: Take every 4 hours." in render_english(result)
+    rendered = render_english(result) + render_telugu(result)
+    assert "None" not in rendered
+    assert "no parseable dose" not in rendered
+    assert capsys.readouterr().err == ""
+
+
+def test_explicit_prescriptions_without_directions_keep_their_names() -> None:
+    from medplain.render_english import render_english
+
+    summary = (
+        "DISCHARGE SUMMARY: Stable after surgery. "
+        "She was given prescription for Vicodin for pain and Synthroid thyroid "
+        "hormone, and otherwise the appropriate wound care instructions."
+    )
+    result = extract_care_plan(summary, client=mock_client(""))
+
+    assert isinstance(result, CarePlan)
+    assert [(item.name, item.dose, item.frequency) for item in result.medications] == [
+        ("Vicodin", None, None),
+        ("Synthroid", None, None),
+    ]
+    rendered = render_english(result)
+    assert "- Vicodin." in rendered
+    assert "- Synthroid." in rendered
+    assert "Take ." not in rendered
+
+
+def test_run_on_medication_line_parses_three_drugs_without_rendering_diagnostics() -> None:
+    from medplain.render_english import render_english
+    from medplain.render_telugu import render_telugu
+
+    summary = (
+        "Diagnosis: postoperative pain.\n"
+        "Lasix 40 mg po every morning, Lovenox 40 mg subcu daily, and "
+        "Vicodin 5/500 mg po every four to six hours p.r.n."
+    )
+    segments = number_segments(summary)
+    medications = [
+        segment
+        for segment in segments
+        if any(name in segment.text for name in ("Lasix", "Lovenox", "Vicodin"))
+    ]
+    assert len(medications) == 3
+    result = extract_care_plan(
+        summary,
+        client=mock_client("Postoperative pain is described. [S1]"),
+    )
+
+    assert isinstance(result, CarePlan)
+    assert [(med.name, med.dose) for med in result.medications] == [
+        ("Lasix", "40 mg"),
+        ("Lovenox", "40 mg"),
+        ("Vicodin", "5/500 mg"),
+    ]
+    assert [med.route for med in result.medications] == ["po", "subcu", "po"]
+    assert [med.frequency for med in result.medications] == [
+        "every morning",
+        "once daily",
+        "every four to six hours as needed",
+    ]
+    patient_text = render_english(result) + render_telugu(result)
+    assert "Medication line was skipped" not in patient_text
+    assert "could not be parsed safely" not in patient_text
+
+
 def test_post_pass_fills_safety_lifestyle_and_follow_up_items() -> None:
     summary = discharge_summary()
-    model_output = valid_plan(summary)
-    model_output["warnings"] = []
-    model_output["follow_ups"] = []
-    model_output["lifestyle_advice"] = []
-    client = mock_client(json.dumps(model_output))
+    client = mock_client(diagnosis_reply(summary))
 
     result = extract_care_plan(summary, client=client)
 
@@ -199,59 +335,126 @@ def test_post_pass_fills_safety_lifestyle_and_follow_up_items() -> None:
     assert result.follow_ups[0].instruction == result.follow_ups[0].source_quote
 
 
-def test_unknown_segment_id_returns_needs_review() -> None:
-    summary = discharge_summary()
-    invalid_plan = valid_plan(summary)
-    invalid_plan["diagnosis_summary"]["source_ids"] = ["S9999"]
-    raw_output = json.dumps(invalid_plan)
-    client = mock_client(raw_output, raw_output)
+def test_labeled_followup_and_condition_segments_are_counted_as_used() -> None:
+    from medplain.check import check_faithfulness
+    from medplain.render_english import render_english
 
-    result = extract_care_plan(summary, client=client)
-
-    assert isinstance(result, NeedsReview)
-    assert result.needs_review is True
-    assert result.raw_model_output == raw_output
-    assert client.chat.completions.create.call_count == 2
-
-
-def test_medication_quote_missing_drug_name_fails_validation() -> None:
-    summary = discharge_summary()
-    invalid_plan = valid_plan(summary)
-    invalid_plan["medications"][0].update(
-        {
-            "name": "Metformin",
-            "dose": "5 mg",
-            "source_ids": invalid_plan["medications"][1]["source_ids"],
-        }
+    summary = (
+        "ADMISSION DIAGNOSIS: , Right tibial fracture.\n"
+        "DISCHARGE MEDICATIONS:\nTab Aspirin 81 mg daily.\n"
+        "FOLLOWUP: , Follow up with Dr. Y in 7 to 10 days in office.\n"
+        "CONDITION ON DISCHARGE:, Stable."
     )
-    raw_output = json.dumps(invalid_plan)
-    client = mock_client(raw_output, raw_output)
+    result = extract_care_plan(summary, client=mock_client(""))
+    assert isinstance(result, CarePlan)
 
-    result = extract_care_plan(summary, client=client)
+    report = check_faithfulness(result, render_english(result), summary)
 
-    assert isinstance(result, NeedsReview)
-    retry_prompt = client.chat.completions.create.call_args_list[1].kwargs["messages"][1][
-        "content"
-    ]
-    assert "field 'name'" in retry_prompt
-    assert "does not contain medication name 'Metformin'" in retry_prompt
+    used_texts = {
+        segment.text
+        for segment in number_segments(summary)
+        if segment.id in report.used_segment_ids
+    }
+    assert any("FOLLOWUP" in text for text in used_texts)
+    assert any("Stable." in text for text in used_texts)
 
 
-def test_with_food_without_food_evidence_fails_validation() -> None:
+def test_diagnosis_summary_deduplicates_identical_and_contained_sentences() -> None:
+    cases = (
+        (
+            "Type 2 diabetes mellitus and hypertension.",
+            "Type 2 diabetes mellitus and hypertension.",
+        ),
+        (
+            "Type 2 diabetes mellitus and hypertension.",
+            "Type 2 diabetes mellitus, hypertension, and hyperglycemia.",
+        ),
+    )
+    for admission, discharge in cases:
+        summary = (
+            f"ADMISSION DIAGNOSIS: , {admission}\n"
+            f"DISCHARGE DIAGNOSIS: , {discharge}"
+        )
+        response = (
+            f"{admission} {discharge} "
+            f"[{source_ids_for(summary, admission)[0]}] "
+            f"[{source_ids_for(summary, discharge)[0]}]"
+        )
+
+        result = extract_care_plan(summary, client=mock_client(response))
+
+        assert isinstance(result, CarePlan)
+        assert result.diagnosis_summary.text == discharge
+
+
+def test_invalid_diagnosis_citation_falls_back_to_diagnosis_segments() -> None:
     summary = discharge_summary()
-    invalid_plan = valid_plan(summary)
-    invalid_plan["medications"][1]["with_food"] = True
-    raw_output = json.dumps(invalid_plan)
-    client = mock_client(raw_output, raw_output)
+    client = mock_client("The diagnoses are listed here. [S9999]")
 
     result = extract_care_plan(summary, client=client)
 
-    assert isinstance(result, NeedsReview)
-    retry_prompt = client.chat.completions.create.call_args_list[1].kwargs["messages"][1][
-        "content"
+    assert isinstance(result, CarePlan)
+    assert result.diagnosis_summary.text.startswith("Type 2 diabetes mellitus")
+    assert "S9999" not in result.diagnosis_summary.source_quote
+    assert client.chat.completions.create.call_count == 1
+
+
+def test_model_response_cannot_add_medications() -> None:
+    summary = "Diagnosis:\nType 2 diabetes.\nDISCHARGE MEDICATIONS:\nTab Metformin 500 mg 1-0-1."
+    response = "The diagnosis is diabetes. Do not add FakeDrug 999 mg. [S2]"
+
+    result = extract_care_plan(summary, client=mock_client(response))
+
+    assert isinstance(result, CarePlan)
+    assert [med.name for med in result.medications] == ["Metformin"]
+    assert all(med.name != "FakeDrug" for med in result.medications)
+
+
+def test_labelled_sections_are_stripped_and_mapped_to_plan_fields() -> None:
+    from medplain.render_english import render_english
+
+    summary = (
+        "ADMISSION DIAGNOSIS: , Right tibial fracture.\n"
+        "DISCHARGE INSTRUCTIONS: , Keep the leg elevated.\n"
+        "DIET:, Regular.\n"
+        "ACTIVITY AND LIMITATIONS: , Do not bear weight.\n"
+        "FOLLOWUP: , Follow up in 1 week.\n"
+        "CONDITION ON DISCHARGE:, Stable."
+    )
+
+    result = extract_care_plan(summary, client=mock_client(""))
+
+    assert isinstance(result, CarePlan)
+    assert [item.text for item in result.instructions] == [
+        "Keep the leg elevated.",
+        "Do not bear weight.",
     ]
-    assert "field 'with_food'" in retry_prompt
-    assert "does not mention food, meals, or empty stomach" in retry_prompt
+    assert [item.source_quote for item in result.instructions] == [
+        "Keep the leg elevated.",
+        "Do not bear weight.",
+    ]
+    assert [item.text for item in result.diet] == ["Regular."]
+    assert [item.instruction for item in result.follow_ups] == ["Follow up in 1 week."]
+    assert result.follow_ups[0].when == "in 1 week"
+    assert [item.text for item in result.condition_on_discharge] == ["Stable."]
+    assert "ADMISSION DIAGNOSIS" not in result.diagnosis_summary.text
+    assert " , " not in result.diagnosis_summary.text
+    rendered = render_english(result)
+    assert "Instructions\n- Keep the leg elevated.\n- Do not bear weight." in rendered
+    assert "Daily habits\n- Diet: Regular." in rendered
+    assert "Your next visit\n- Follow up in 1 week." in rendered
+    assert "Condition on discharge\n- Stable." in rendered
+
+
+def test_one_week_medication_duration_is_seven_days() -> None:
+    for instruction in ("one week", "for one week"):
+        parsed = parse_medication_segment(
+            number_segments(f"Zithromax {instruction} 250 mg daily")[0]
+        )
+
+        assert parsed is not None
+        assert parsed.name == "Zithromax"
+        assert parsed.duration_days == 7
 
 
 def test_summary_segments_preserve_exact_original_substrings() -> None:
@@ -289,16 +492,12 @@ def test_segments_keep_bullets_headings_and_wrapped_sentences_separate() -> None
 
 def test_sample_medications_each_use_their_own_segment() -> None:
     summary = discharge_summary()
-    extraction = valid_plan(summary)
     segments = {segment.id: segment for segment in number_segments(summary)}
-    medication_sources = [
-        (medication["name"], medication["source_ids"])
-        for medication in extraction["medications"]
-    ]
+    medication_sources = find_medication_lines(list(segments.values()))
 
-    assert [len(source_ids) for _, source_ids in medication_sources] == [1, 1]
-    metformin_id = medication_sources[0][1][0]
-    amlodipine_id = medication_sources[1][1][0]
+    assert [source.name for source in medication_sources] == ["Metformin", "Amlodipine"]
+    metformin_id = medication_sources[0].segment.id
+    amlodipine_id = medication_sources[1].segment.id
     assert metformin_id != amlodipine_id
     assert "Metformin" in segments[metformin_id].text
     assert "Amlodipine" not in segments[metformin_id].text
