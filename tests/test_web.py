@@ -1,166 +1,174 @@
-import pytest
+"""Tests for the optional web UI.
 
-pytest.importorskip("fastapi")
-pytest.importorskip("jinja2")
-pytest.importorskip("multipart")
-pytest.importorskip("httpx")
+The pipeline is stubbed here so the page can be checked without a model backend;
+`medplain.web.run_pipeline` is the single seam the page calls.
+"""
+
+import os
+from pathlib import Path
+from types import SimpleNamespace
 
 from fastapi.testclient import TestClient
 
-from medplain import web
-from medplain.check import FaithfulnessReport
-from medplain.translate_te import TranslationResult
+import medplain.web as web
+from medplain.model import ModelAttempt
+from medplain.planner import NeedsReview
+from medplain.web import Panel, RunResult, app, highlight
+
+COVERAGE = "Coverage: 8/22 source segments used"
 
 
-def test_unverified_numbers_are_highlighted_safely() -> None:
-    report = FaithfulnessReport(
-        unverified_tokens=("777 mg",),
-        segment_count=0,
-        used_segment_ids=(),
-        unused_segments=(),
-        unused_safety_segments=(),
-    )
-
-    highlighted = web._highlight_unverified_numbers(
-        "Dose 777 mg <script>alert(1)</script>",
-        report,
-    )
-
-    assert "<mark class=\"unverified\">777</mark>" in highlighted
-    assert "&lt;script&gt;" in highlighted
-    assert "<script>" not in highlighted
-
-
-class StubPlan:
-    def model_dump_json(self, *, indent: int) -> str:
-        return '{\n  "diagnosis_summary": {"text": "test"}\n}'
-
-
-def verified_report() -> FaithfulnessReport:
-    return FaithfulnessReport(
-        unverified_tokens=(),
-        segment_count=1,
-        used_segment_ids=("S1",),
-        unused_segments=(),
-        unused_safety_segments=(),
+def _panel(title: str, lang: str, body: str) -> Panel:
+    return Panel(
+        title=title,
+        lang=lang,
+        body_html=body,
+        status="VERIFIED",
+        verified=True,
+        coverage=COVERAGE,
+        unverified_tokens=[],
+        unused_safety=[],
+        unused_segments=[],
     )
 
 
-def stub_pipeline(monkeypatch, calls: list[object]) -> None:
-    plan = StubPlan()
-    translations = {"test": TranslationResult("తెలుగు", True, False)}
-
-    def extract(source_text: str, *, client) -> StubPlan:
-        calls.append(("extract_care_plan", source_text))
-        return plan
-
-    def translate(received_plan: StubPlan, *, client) -> dict[str, TranslationResult]:
-        calls.append(("translate_plan_items", received_plan))
-        return translations
-
-    def english(
-        received_plan: StubPlan,
-        received_translations: dict[str, TranslationResult],
-    ) -> str:
-        calls.append(("render_english", received_plan, received_translations))
-        return "Metformin 500 mg"
-
-    def check(
-        received_plan: StubPlan,
-        rendered: str,
-        source_text: str,
-        *,
-        check_text_fields: bool = True,
-        translation_review_reasons: tuple[str, ...] = (),
-    ) -> FaithfulnessReport:
-        calls.append(("check_faithfulness", rendered, check_text_fields))
-        report = verified_report()
-        return FaithfulnessReport(
-            **{
-                **report.__dict__,
-                "translation_review_reasons": translation_review_reasons,
-            }
-        )
-
-    def telugu(
-        received_plan: StubPlan,
-        received_translations: dict[str, TranslationResult],
-    ) -> str:
-        calls.append(("render_telugu", received_plan, received_translations))
-        return "Metformin 500 mg మందు"
-
-    monkeypatch.setattr(web, "extract_care_plan", extract)
-    monkeypatch.setattr(web, "translate_plan_items", translate)
-    monkeypatch.setattr(web, "create_model_client", lambda: object())
-    monkeypatch.setattr(web, "render_english", english)
-    monkeypatch.setattr(web, "render_telugu", telugu)
-    monkeypatch.setattr(web, "check_faithfulness", check)
+def _result(verified: bool = True) -> RunResult:
+    return RunResult(
+        verdict="VERIFIED" if verified else "FLAGGED",
+        headline="Every number and safety sentence in both outputs traces back to the source.",
+        verified=verified,
+        panels=[
+            _panel("English", "en", "Your medicines\n- Metformin: Take 500 mg twice daily."),
+            _panel("Telugu", "te", "మీ మందులు\n- Metformin 500 mg: రోజుకు రెండు సార్లు తీసుకోండి."),
+        ],
+        plan_json='{"medications": []}',
+    )
 
 
-def test_post_renders_both_languages_and_uses_cli_pipeline_order(monkeypatch) -> None:
-    calls: list[object] = []
-    stub_pipeline(monkeypatch, calls)
+def _post(client: TestClient, summary: str = "Patient: synthetic", translate: bool = True):
+    data = {"summary": summary}
+    if translate:
+        data["translate"] = "1"
+    files = {"upload": ("empty.txt", b"")}
+    return client.post("/run", data=data, files=files)
 
-    response = TestClient(web.app).post("/", data={"summary_text": "Sample discharge summary."})
 
+def test_index_renders_the_form():
+    response = TestClient(app).get("/")
+    assert response.status_code == 200
+    assert "<textarea" in response.text
+    assert "Discharge summary" in response.text
+
+
+def test_run_renders_english_and_telugu(monkeypatch):
+    monkeypatch.setattr(web, "run_pipeline", lambda source_text, translate: _result())
+    response = _post(TestClient(app))
     assert response.status_code == 200
     assert "VERIFIED" in response.text
-    assert "Metformin 500 mg" in response.text
-    assert "తెలుగు" in response.text
-    assert "Coverage: 1/1 source segments used" in response.text
-    assert "Care plan JSON" in response.text
-    assert "Source summary" in response.text
-    assert [call[0] for call in calls] == [
-        "extract_care_plan",
-        "translate_plan_items",
-        "render_english",
-        "check_faithfulness",
-        "render_telugu",
-        "check_faithfulness",
-    ]
-    assert calls[-1] == ("check_faithfulness", "Metformin 500 mg మందు", False)
+    assert "Metformin: Take 500 mg twice daily." in response.text
+    assert "మీ మందులు" in response.text
+    assert COVERAGE in response.text
 
 
-def test_empty_summary_returns_plain_400() -> None:
-    response = TestClient(web.app).post("/", data={"summary_text": " \n "})
+def test_run_accepts_a_pasted_summary_with_no_file(monkeypatch):
+    monkeypatch.setattr(web, "run_pipeline", lambda source_text, translate: _result())
+    files = {"upload": ("", b"")}
+    response = TestClient(app).post("/run", data={"summary": "Patient: synthetic"}, files=files)
+    assert response.status_code == 200
+    assert "VERIFIED" in response.text
 
+
+def test_run_requires_some_text():
+    response = _post(TestClient(app), summary="   ")
     assert response.status_code == 400
-    assert response.text == "Paste a discharge summary or upload a non-empty .txt file."
-    assert response.headers["content-type"].startswith("text/plain")
+    assert "Paste a discharge summary" in response.text
 
 
-def test_upload_accepts_txt_file(monkeypatch) -> None:
-    calls: list[object] = []
-    stub_pipeline(monkeypatch, calls)
+def test_run_shows_a_pipeline_failure(monkeypatch):
+    def boom(source_text: str, translate: bool) -> RunResult:
+        raise RuntimeError("connection refused")
 
-    response = TestClient(web.app).post(
-        "/",
-        files={"summary_file": ("summary.txt", b"Uploaded summary.", "text/plain")},
+    monkeypatch.setattr(web, "run_pipeline", boom)
+    response = _post(TestClient(app))
+    assert response.status_code == 500
+    assert "connection refused" in response.text
+
+
+def test_run_passes_the_translate_choice(monkeypatch):
+    seen = {}
+
+    def record(source_text: str, translate: bool) -> RunResult:
+        seen["translate"] = translate
+        return _result()
+
+    monkeypatch.setattr(web, "run_pipeline", record)
+    _post(TestClient(app), translate=False)
+    assert seen["translate"] is False
+
+
+def test_run_route_uses_provider_router_and_never_reads_legacy_base_url(
+    monkeypatch,
+    tmp_path: Path,
+):
+    router = SimpleNamespace(
+        last_attempt=ModelAttempt("gemini", "gemini-3.5-flash", 1)
     )
+    dotenv_calls: list[tuple[Path, bool]] = []
+    monkeypatch.setattr(web, "PROJECT_ROOT", tmp_path)
+    monkeypatch.setattr(
+        web,
+        "load_dotenv",
+        lambda *, dotenv_path, override: dotenv_calls.append((dotenv_path, override)),
+    )
+    monkeypatch.setattr(web, "create_model_client", lambda: router)
+    monkeypatch.setenv("LLM_BASE_URL", "https://legacy.invalid/v1")
+    original_getenv = os.getenv
+
+    def guarded_getenv(name: str, *args, **kwargs):
+        if name == "LLM_BASE_URL":
+            raise AssertionError("web route must not read LLM_BASE_URL")
+        return original_getenv(name, *args, **kwargs)
+
+    monkeypatch.setattr(os, "getenv", guarded_getenv)
+
+    def extract(source_text: str, *, client):
+        assert source_text == "Patient: synthetic"
+        assert client is router
+        return NeedsReview(
+            needs_review=True,
+            raw_model_output="invalid output",
+            reason="invalid JSON",
+        )
+
+    monkeypatch.setattr(web, "extract_care_plan", extract)
+
+    response = _post(TestClient(app))
 
     assert response.status_code == 200
-    assert calls[0] == ("extract_care_plan", "Uploaded summary.")
+    assert dotenv_calls == [(tmp_path / ".env", False)]
+    assert "gemini 3.5-flash key 1" in response.text
 
 
-def test_pipeline_exception_is_displayed_in_result_page(monkeypatch) -> None:
-    def fail(source_text: str, *, client) -> None:
-        raise RuntimeError("local model is unavailable")
-
-    monkeypatch.setattr(web, "create_model_client", lambda: object())
-    monkeypatch.setattr(web, "extract_care_plan", fail)
-
-    response = TestClient(web.app).post("/", data={"summary_text": "Sample summary."})
-
-    assert response.status_code == 500
-    assert "Processing failed: local model is unavailable" in response.text
-    assert "Sample summary." in response.text
-
-
-def test_non_txt_upload_returns_plain_400() -> None:
-    response = TestClient(web.app).post(
-        "/",
-        files={"summary_file": ("summary.pdf", b"not plain text", "application/pdf")},
+def test_highlight_marks_an_untraceable_number_and_safety_line():
+    body = highlight(
+        "Take 500 mg twice daily.\nWatch for vomiting.",
+        ["750"],
+        ["Watch for vomiting."],
     )
+    assert '<mark class="flag">Watch for vomiting.</mark>' in body
+    assert "Take 500 mg twice daily." in body
 
-    assert response.status_code == 400
-    assert response.text == "Please upload a .txt file."
+
+def test_highlight_matches_a_safety_sentence_wrapped_across_lines():
+    body = highlight(
+        "Continue until reviewed by\n  your clinician.",
+        [],
+        ["Continue until reviewed by your clinician."],
+    )
+    assert '<mark class="flag">Continue until reviewed by\n  your clinician.</mark>' in body
+
+
+def test_highlight_escapes_markup():
+    assert highlight("<script>alert(1)</script>", [], []) == (
+        "&lt;script&gt;alert(1)&lt;/script&gt;"
+    )

@@ -437,6 +437,12 @@ def translate_plan_items(
     translate_item("diagnosis_summary", plan.diagnosis_summary.text)
 
     for index, medication in enumerate(plan.medications):
+        if medication.plain_language_purpose:
+            translate_item(
+                "medication_purpose",
+                medication.plain_language_purpose,
+                index,
+            )
         if medication.frequency:
             translate_component(
                 "medication_frequency",

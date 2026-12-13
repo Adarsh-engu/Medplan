@@ -12,12 +12,31 @@ from medplain.model import ModelUnavailableError, create_model_client
 from medplain.planner import NeedsReview, extract_care_plan
 from medplain.render_english import render_english
 from medplain.render_telugu import render_telugu
+from medplain.submit import (
+    check_submission_file,
+    default_output_path,
+    export_submission,
+)
 from medplain.translate_te import (
     translate_plan_items,
     translation_review_reasons,
 )
 
 PROJECT_ROOT = Path(__file__).resolve().parents[2]
+
+
+def _positive_int(value: str) -> int:
+    parsed = int(value)
+    if parsed <= 0:
+        raise argparse.ArgumentTypeError("must be greater than zero")
+    return parsed
+
+
+def _nonnegative_float(value: str) -> float:
+    parsed = float(value)
+    if parsed < 0:
+        raise argparse.ArgumentTypeError("must not be negative")
+    return parsed
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -32,7 +51,44 @@ def main(argv: list[str] | None = None) -> int:
     run_command.add_argument("--lang", choices=["en", "te"], default="en")
     run_command.add_argument("--translate", action="store_true")
     run_command.add_argument("--debug", action="store_true")
+    submit_command = commands.add_parser(
+        "submit",
+        help="export or check organiser JSONL predictions",
+    )
+    submit_command.add_argument("--split", choices=["dev", "test"], default="test")
+    submit_command.add_argument("--out", type=Path)
+    submit_command.add_argument("--check", action="store_true")
+    submit_command.add_argument("--file", type=Path)
+    submit_command.add_argument("--resume", action="store_true")
+    submit_command.add_argument("--limit", type=_positive_int)
+    submit_command.add_argument("--sleep", type=_nonnegative_float, default=0.0)
     args = parser.parse_args(argv)
+    if args.command == "submit":
+        if args.check:
+            if args.file is None:
+                parser.error("submit --check requires --file")
+            if args.out is not None:
+                parser.error("--out cannot be used with --check")
+            if args.resume or args.limit is not None or args.sleep:
+                parser.error("--resume, --limit and --sleep cannot be used with --check")
+            errors = check_submission_file(args.file, args.split)
+            if errors:
+                for error in errors:
+                    print(f"Submission check failed: {error}", file=sys.stderr)
+                return 1
+            print(f"Valid {args.split} submission: {args.file}")
+            return 0
+        if args.file is not None:
+            parser.error("--file can only be used with --check")
+        output_path = args.out or default_output_path(args.split)
+        return export_submission(
+            args.split,
+            output_path,
+            resume=args.resume,
+            limit=args.limit,
+            sleep_seconds=args.sleep,
+        )
+
     if args.translate and args.lang != "te":
         parser.error("--translate requires --lang te")
 

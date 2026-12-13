@@ -1,8 +1,10 @@
 """LLM-backed extraction of care plans from discharge summaries."""
 
+import logging
 import os
 import re
-from dataclasses import dataclass
+from collections.abc import Mapping
+from dataclasses import dataclass, replace
 from typing import Any, Callable
 
 from openai import OpenAI
@@ -15,8 +17,11 @@ from pydantic import (
     model_validator,
 )
 
+from medplain.organizer_data import DrugReferenceEntry, load_drug_reference
 from medplain.safety import SAFETY_CUE
 from medplain.schema import CarePlan
+
+logger = logging.getLogger(__name__)
 
 DIAGNOSIS_SYSTEM_PROMPT = """You summarize diagnoses from hospital discharge summaries.
 Use only facts explicitly stated in the numbered source segments. Write the diagnosis summary as
@@ -24,6 +29,11 @@ plain prose in two to three sentences. Add the supporting segment ID in square b
 each sentence, like [S1]. Do not return JSON, headings, or any text outside the summary."""
 
 _SENTENCE_BOUNDARY = re.compile(r"(?<=[.!?])\s+")
+_MEDICATION_FORM_ABBREVIATION = re.compile(
+    r"\b(?:t|tab|cap|c|inj|syp|susp|oint|mdi)\.$",
+    re.IGNORECASE,
+)
+_TABLE_BORDER = re.compile(r"^\s*\+(?:[-=+]+\+)+\s*$")
 _LIST_ITEM = re.compile(r"^\s*(?:[-*•]|\d+[.)])\s+")
 _INLINE_LABEL = re.compile(r"^\s*[^:]{1,40}:\s+\S")
 _FOOD_MENTION = re.compile(r"\b(?:food|meals?|empty stomach)\b", re.IGNORECASE)
@@ -48,6 +58,7 @@ class LabelledSectionBody:
     """Source segments belonging to one labelled section instance."""
 
     category: str
+    label: str
     segments: tuple[Segment, ...]
 
 
@@ -88,6 +99,7 @@ class _MedicationExtraction(_SegmentedItem):
     duration_text: str | None = None
     route: str | None = None
     with_food: bool | None = None
+    plain_language_purpose: str | None = None
 
     @field_validator("source_ids")
     @classmethod
@@ -171,6 +183,7 @@ class _WarningExtraction(_SegmentedItem):
 class _FollowUpExtraction(_SegmentedItem):
     instruction: str | None = None
     when: str | None = None
+    bring: list[str] = Field(default_factory=list)
 
 
 class _CarePlanExtraction(BaseModel):
@@ -184,6 +197,10 @@ class _CarePlanExtraction(BaseModel):
     instructions: list[_QuotedTextExtraction]
     condition_on_discharge: list[_QuotedTextExtraction]
     diet: list[_QuotedTextExtraction]
+    stop_medicines: list[_QuotedTextExtraction]
+    wound_care: list[_QuotedTextExtraction]
+    other_advice: list[_QuotedTextExtraction]
+    continue_previous_medications: bool
 
 
 def _normalize_whitespace(text: str) -> str:
@@ -202,14 +219,82 @@ _LABELLED_SECTION_PATTERNS = {
     "activity": re.compile(r"^\s*ACTIVITY\s+AND\s+LIMITATIONS\s*:\s*", re.I),
     "follow_up": re.compile(r"^\s*FOLLOW\s*UP\s*:\s*", re.I),
     "condition": re.compile(r"^\s*CONDITION\s+ON\s+DISCHARGE\s*:\s*", re.I),
+    "wound_care": re.compile(
+        r"^\s*(?:WOUND(?:\s+CARE(?:\s+INSTRUCTIONS)?)?|"
+        r"DRESSING(?:\s+CARE|\s+INSTRUCTIONS)?|"
+        r"SUTURE(?:\s+CARE|\s+INSTRUCTIONS)?|"
+        r"STITCH(?:\s+CARE|\s+INSTRUCTIONS)?)\s*(?::\s*|$)",
+        re.I,
+    ),
 }
+_WOUND_CARE_STANDALONE = re.compile(
+    r"^\s*(?:WOUND(?:\s+CARE(?:\s+INSTRUCTIONS)?)?|"
+    r"DRESSING(?:\s+CARE|\s+INSTRUCTIONS)?|"
+    r"SUTURE(?:\s+CARE|\s+INSTRUCTIONS)?|"
+    r"STITCH(?:\s+CARE|\s+INSTRUCTIONS)?)\s*:?\s*$",
+    re.I,
+)
+_STOP_MEDICATION_HEADING = re.compile(
+    r"^\s*(?:"
+    r"(?:MEDICINES?|MEDICATIONS?|DRUGS?)\s+TO\s+BE\s+STOPPED|"
+    r"STOPPED\s+MEDICATIONS?"
+    r")(?=$|[\s:,-])(?P<tail>.*)$",
+    re.I,
+)
+_STOP_MEDICATION_ACTION = re.compile(
+    r"^\s*(?:do\s+not\s+take|not\s+to\s+be\s+taken|stop\s+taking|"
+    r"discontinue\s+taking|stop|discontinue|withhold|cease)\b\s*",
+    re.I,
+)
+_OTHER_ADVICE_HEADING = re.compile(
+    r"\b(?:care\s+instructions?|general\s+advice|other\s+advice|"
+    r"other\s+instructions?|discharge\s+instructions?|advice)\b",
+    re.I,
+)
+_BRING_CLAUSE = re.compile(r"\bbring\s+([^.!?;\n]+)", re.I)
+_CONTINUE_PREVIOUS_MEDICINES = re.compile(
+    r"\bcontinue\s+(?:the\s+)?previous\s+(?:medications?|medicines?)\b",
+    re.I,
+)
 _ANY_LABEL_PREFIX = re.compile(r"^\s*[A-Z][A-Z0-9 &/()-]{1,60}\s*:")
+_DISCHARGE_MEDICATION_HEADING = re.compile(
+    r"^\s*(?:"
+    r"DISCHARGE\s+(?:MEDICATIONS?|MEDICINES?)|"
+    r"(?:MEDICATIONS?|MEDICINES?)\s+(?:ON|AT)\s+DISCHARGE|"
+    r"RX\s+(?:ON|AT)\s+DISCHARGE|"
+    r"TREATMENT\s+ADVISED\s+(?:ON|AT)\s+DISCHARGE|"
+    r"(?:ADV|ADVICE)\s+ON\s+DISCHARGE|"
+    r"DISCHARGE\s+ADVICE\s*[-–—]\s*(?:MEDICATIONS?|MEDICINES?)|"
+    r"(?:MEDICATIONS?|MEDICINES?)\s+ADVISED\s+(?:ON|AT)\s+DISCHARGE|"
+    r"DRUGS?\s+(?:ON|AT)\s+DISCHARGE"
+    r")(?=$|[\s:–—-])(?P<tail>.*)$",
+    re.IGNORECASE,
+)
+_SECTION_LABEL_WORDS = (
+    "admission",
+    "activity",
+    "advice",
+    "condition",
+    "diagnosis",
+    "diet",
+    "discharge",
+    "follow",
+    "history",
+    "hospital",
+    "investigation",
+    "procedure",
+    "review",
+    "summary",
+    "warning",
+    "wound",
+)
 _SECTION_LABEL_TO_CATEGORY = {
     "discharge_instructions": "instructions",
     "activity": "instructions",
     "diet": "diet",
     "follow_up": "follow_ups",
     "condition": "condition_on_discharge",
+    "wound_care": "wound_care",
 }
 
 
@@ -226,6 +311,63 @@ def _section_body_segment(
     return Segment(segment.id, body, body_start, body_start + len(body))
 
 
+def _is_section_label(
+    segment: Segment,
+    drug_reference: Mapping[str, DrugReferenceEntry] | None = None,
+) -> bool:
+    match = re.match(
+        r"^\s*(?P<label>[A-Za-z][A-Za-z0-9 &/()'-]{1,60})\s*:\s*\S",
+        segment.text,
+    )
+    if match is not None:
+        label = match.group("label").casefold()
+        if any(word in label for word in _SECTION_LABEL_WORDS):
+            return True
+
+    text = segment.text.strip()
+    name = _parse_medication_name(text)
+    has_medication_evidence = (
+        _LIST_ITEM.match(text) is not None
+        or _MEDICATION_DOSE.search(text) is not None
+        or _has_dosage_form(text)
+        or _drug_reference_match(name, drug_reference or {}) is not None
+    )
+    if match is not None:
+        return not has_medication_evidence
+    if not _is_heading(segment):
+        return False
+    return not has_medication_evidence
+
+
+def _discharge_medication_segments(
+    segments: list[Segment],
+    drug_reference: Mapping[str, DrugReferenceEntry] | None = None,
+) -> list[Segment]:
+    selected: list[Segment] = []
+    in_medication_section = False
+
+    for segment in segments:
+        heading = _DISCHARGE_MEDICATION_HEADING.match(segment.text)
+        if heading is not None:
+            in_medication_section = True
+            body = _section_body_segment(
+                segment,
+                heading.group("tail"),
+                segment.start + heading.start("tail"),
+            )
+            if body is not None:
+                selected.append(body)
+            continue
+
+        if in_medication_section and _is_section_label(segment, drug_reference):
+            in_medication_section = False
+            continue
+        if in_medication_section:
+            selected.append(segment)
+
+    return selected
+
+
 def _labelled_section_bodies(
     segments: list[Segment],
 ) -> list[LabelledSectionBody]:
@@ -239,6 +381,7 @@ def _labelled_section_bodies(
             bodies.append(
                 LabelledSectionBody(
                     _SECTION_LABEL_TO_CATEGORY[active_section],
+                    active_section,
                     tuple(active_segments),
                 )
             )
@@ -279,6 +422,107 @@ def _labelled_section_bodies(
     return bodies
 
 
+def _bring_items(text: str) -> list[str]:
+    match = _BRING_CLAUSE.search(text)
+    if match is None:
+        return []
+    values = re.split(r"\s*,\s*|\s+(?:and|or)\s+", match.group(1), flags=re.I)
+    items = []
+    for value in values:
+        item = re.sub(r"^(?:your|the|a|an)\s+", "", value.strip(), flags=re.I)
+        item = item.strip(" \t,;:-.")
+        if item and item.casefold() not in {existing.casefold() for existing in items}:
+            items.append(item)
+    return items
+
+
+def _continues_previous_medicines(text: str) -> bool:
+    for match in _CONTINUE_PREVIOUS_MEDICINES.finditer(text):
+        prefix = text[max(0, match.start() - 12) : match.start()]
+        if re.search(r"\b(?:do\s+not|don't|never|not)\s*$", prefix, re.I):
+            continue
+        return True
+    return False
+
+
+def _stopped_medicine_texts(text: str) -> list[str]:
+    text = text.strip()
+    list_match = _LIST_ITEM.match(text)
+    if list_match is not None:
+        text = text[list_match.end() :]
+    action_match = _STOP_MEDICATION_ACTION.match(text)
+    if action_match is not None:
+        text = text[action_match.end() :]
+    form_match = _MEDICATION_FORM.match(text)
+    if form_match is not None:
+        text = text[form_match.end() :]
+    text = text.lstrip(" \t,;:-")
+    if not text:
+        return []
+
+    texts = []
+    for chunk in _RUN_ON_MEDICATION_DELIMITER.split(text):
+        dose_match = _MEDICATION_DOSE.search(chunk)
+        if dose_match is not None:
+            medicine = chunk[: dose_match.end()].strip()
+            if medicine and medicine.casefold() not in {
+                existing.casefold() for existing in texts
+            }:
+                texts.append(medicine)
+            continue
+        if not texts:
+            reason = re.search(
+                r"\s+(?:because|due to|as instructed|stop|discontinue)\b",
+                chunk,
+                re.I,
+            )
+            name = chunk[: reason.start()] if reason else chunk
+            name = name.strip(" \t,;:-")
+            if name:
+                texts.append(name)
+    return texts
+
+
+def _stopped_medicine_extractions(
+    segments: list[Segment],
+    segments_by_id: dict[str, Segment],
+) -> list[_QuotedTextExtraction]:
+    items: list[_QuotedTextExtraction] = []
+    active = False
+
+    def add_segment(segment: Segment) -> None:
+        for medicine_text in _stopped_medicine_texts(segment.text):
+            items.append(
+                _QuotedTextExtraction.model_validate(
+                    {
+                        "source_ids": [segment.id],
+                        "quote_override": medicine_text,
+                        "text": medicine_text,
+                    },
+                    context={"segments": segments_by_id},
+                )
+            )
+
+    for segment in segments:
+        heading = _STOP_MEDICATION_HEADING.match(segment.text)
+        if heading is not None:
+            active = True
+            body = _section_body_segment(
+                segment,
+                heading.group("tail"),
+                segment.start + heading.start("tail"),
+            )
+            if body is not None:
+                add_segment(body)
+            continue
+        if active and _is_section_label(segment):
+            active = False
+            continue
+        if active:
+            add_segment(segment)
+    return items
+
+
 def labelled_section_categories(segments: list[Segment]) -> dict[str, set[str]]:
     """Return present section labels grouped by their care-plan destination."""
     present: dict[str, set[str]] = {}
@@ -297,11 +541,36 @@ _MEDICATION_DOSE = re.compile(
     re.IGNORECASE,
 )
 _MEDICATION_FORM = re.compile(
-    r"^\s*(?:(?:[-*•]|\d+[.)])\s*)?(?:tab|cap|inj|syp|susp|oint|drops)\.?\s+",
+    r"^\s*(?:(?:[-*•]|\d+[.)])\s*)?"
+    r"(?:tablets?|tabs?|t|capsules?|caps?|c|injections?|inj|syrups?|syp|"
+    r"suspensions?|susp|ointments?|oint|drops?|nebulizers?|inhalers?|"
+    r"rotacaps?|respules?|creams?|puffs?|sachets?|mdi|eyes?)"
+    r"\.?(?:\s+|[:–—/-]\s*)",
     re.IGNORECASE,
 )
+_MEDICATION_DOSAGE_FORM = re.compile(
+    r"\b(?:tablets?|tabs?|capsules?|caps?|syrups?|syp|injections?|inj|ointments?|oint|"
+    r"drops?|nebulizers?|inhalers?|rotacaps?|respules?|creams?|puffs?|"
+    r"sachets?|mdi|long[- ]acting|extended[- ]release|sustained[- ]release)\b"
+    r"|\b(?:t|c|cap|syp|inj|oint)\.(?=\s|$)",
+    re.IGNORECASE,
+)
+_NON_DRUG_NAME_PATTERNS = {
+    "non_drug_lab_or_vital": re.compile(
+        r"\b(?:BP|Cr|Hb|FBS|PPBS|ESR|INR|TLC|DLC|urea|creatinine|sodium|potassium)\b",
+        re.IGNORECASE,
+    ),
+    "non_drug_diet_or_activity": re.compile(
+        r"\b(?:diet|salt|walk|physiotherapy|exercise|physio)\b",
+        re.IGNORECASE,
+    ),
+    "non_drug_instruction": re.compile(
+        r"\b(?:check|monitor|avoid|continue|stop|review|follow\s+up)\b",
+        re.IGNORECASE,
+    ),
+}
 _MEDICATION_PREFIX_ACTION = re.compile(
-    r"^\s*(?:(?:but\s+)?(?:take|start|continue|use|increase|resume|decrease|reduce))\s+",
+    r"^\s*(?:(?:but\s+)?(?:take|start|continue|use|increase|resume|decrease|reduce|keep))\s+",
     re.IGNORECASE,
 )
 _MEDICATION_ROUTE = re.compile(
@@ -333,7 +602,16 @@ _PROSE_NAME_WORDS = {
     "twice",
     "daily",
     "was",
+    "then",
+    "max",
+    "keep",
 }
+_REFERENCE_FORM_PREFIX = re.compile(
+    r"^(?:sachet|mdi|eye|tablets?|tabs?|injections?|inj|capsules?|caps?|"
+    r"syrups?|syp|inhalers?|rotacaps?)\b[\s.:/-]*",
+    re.IGNORECASE,
+)
+_REFERENCE_RELEASE_SUFFIX = re.compile(r"\b(?:ER|SR|XR|XL)\b", re.IGNORECASE)
 _MEDICATION_FREQUENCY_PATTERNS = (
     (re.compile(r"\b(?:QID|four times daily)\b", re.IGNORECASE), "four times daily"),
     (re.compile(r"\b(?:TDS|TID|three times daily)\b", re.IGNORECASE), "three times daily"),
@@ -359,7 +637,7 @@ _DOSE_SCHEDULES = {
 
 
 def _parse_medication_name(segment_text: str) -> str | None:
-    text = segment_text.strip()
+    text = segment_text.strip().strip("|").strip()
     form_match = _MEDICATION_FORM.match(text)
     if form_match:
         text = text[form_match.end() :]
@@ -369,7 +647,7 @@ def _parse_medication_name(segment_text: str) -> str | None:
 
     dose_match = _MEDICATION_DOSE.search(text)
     if dose_match:
-        name = text[: dose_match.start()].strip(" \t:,-(")
+        name = text[: dose_match.start()].strip(" \t:,-(|")
         name = re.sub(r"\s+(?:to|then)$", "", name, flags=re.IGNORECASE)
         name = re.sub(
             r"\s+(?:for\s+)?(?:one|two|a)\s+(?:weeks?|days?)$",
@@ -383,9 +661,83 @@ def _parse_medication_name(segment_text: str) -> str | None:
     return match.group(1) if match else None
 
 
+def _table_cells(segment: Segment) -> list[str] | None:
+    if "|" not in segment.text:
+        return None
+    cells = [cell.strip() for cell in segment.text.strip().strip("|").split("|")]
+    if cells and re.fullmatch(r"\d+", cells[0]):
+        cells = cells[1:]
+    return cells
+
+
+def _medication_parse_segment(segment: Segment) -> Segment:
+    cells = _table_cells(segment)
+    if cells is None:
+        return segment
+    text = " ".join(cell for cell in cells if cell)
+    if not text:
+        return segment
+    return Segment(segment.id, text, segment.start, segment.end)
+
+
+def _table_medication_name(segment: Segment) -> str | None:
+    cells = _table_cells(segment)
+    if not cells:
+        return None
+    name_cell = cells[0]
+    parsed_name = _parse_medication_name(name_cell)
+    if parsed_name and (
+        _MEDICATION_FORM.match(name_cell) is not None
+        or _MEDICATION_DOSE.search(name_cell) is not None
+    ):
+        return parsed_name
+    return name_cell or None
+
+
 def _parse_medication_dose(segment_text: str) -> str | None:
     match = _MEDICATION_DOSE.search(segment_text)
     return _normalize_whitespace(match.group(0)) if match else None
+
+
+def _normalize_drug_name(value: str) -> str:
+    return " ".join(re.findall(r"[a-z0-9]+", value.casefold()))
+
+
+def _drug_reference_match(
+    name: str | None,
+    drug_reference: Mapping[str, DrugReferenceEntry],
+) -> DrugReferenceEntry | None:
+    if not name:
+        return None
+    candidates = [name]
+    parenthetical_start = name.find("(")
+    if parenthetical_start > 0:
+        candidates.append(name[:parenthetical_start].strip())
+    candidates.extend(
+        _REFERENCE_RELEASE_SUFFIX.sub("", _REFERENCE_FORM_PREFIX.sub("", candidate)).strip()
+        for candidate in tuple(candidates)
+    )
+    return next(
+        (
+            entry
+            for candidate in candidates
+            if (entry := drug_reference.get(_normalize_drug_name(candidate))) is not None
+        ),
+        None,
+    )
+
+
+def _non_drug_rule(name: str | None) -> str | None:
+    if not name:
+        return None
+    for rule, pattern in _NON_DRUG_NAME_PATTERNS.items():
+        if pattern.search(name):
+            return rule
+    return None
+
+
+def _has_dosage_form(text: str) -> bool:
+    return bool(_MEDICATION_FORM.match(text) or _MEDICATION_DOSAGE_FORM.search(text))
 
 
 def _parse_medication_frequency(segment_text: str) -> str | None:
@@ -443,6 +795,16 @@ class MedicationSource:
     with_food: bool | None
     duration_text: str | None = None
     route: str | None = None
+    plain_language_purpose: str | None = None
+
+
+@dataclass(frozen=True)
+class RejectedMedicationCandidate:
+    """A medication-like candidate rejected with an explicit detection rule."""
+
+    segment_id: str
+    name: str | None
+    rule: str
 
 
 @dataclass(frozen=True)
@@ -451,19 +813,20 @@ class MedicationLineScan:
 
     medications: list[MedicationSource]
     unparsed_segments: list[Segment]
+    rejected_candidates: list[RejectedMedicationCandidate]
 
 
 def parse_medication_segment(
     segment: Segment,
     *,
     in_medication_section: bool = False,
+    drug_reference: Mapping[str, DrugReferenceEntry] | None = None,
 ) -> MedicationSource | None:
     """Parse a medication-like source line without relying on the language model."""
     text = segment.text.strip()
     if (
         not text
         or text.endswith(":")
-        or (text.isupper() and any(character.isalpha() for character in text))
     ):
         return None
 
@@ -471,11 +834,13 @@ def parse_medication_segment(
     dose_match = _MEDICATION_DOSE.search(text)
     frequency = _parse_medication_frequency(text)
     route_match = _MEDICATION_ROUTE.search(text)
-    if dose_match is None and frequency is None and route_match is None:
-        return None
-
     name = _parse_medication_name(text)
     if not name or any(word.casefold() in _PROSE_NAME_WORDS for word in name.split()):
+        return None
+    reference = _drug_reference_match(name, drug_reference or {})
+    if _non_drug_rule(name) is not None:
+        return None
+    if dose_match is None and not _has_dosage_form(text) and reference is None:
         return None
     if form_prefix is not None and not name[0].isupper():
         return None
@@ -517,44 +882,91 @@ def parse_medication_segment(
         with_food,
         duration_text,
         route,
+        reference.plain_language_purpose if reference else None,
     )
 
 
-def scan_medication_lines(segments: list[Segment]) -> MedicationLineScan:
+def scan_medication_lines(
+    segments: list[Segment],
+    *,
+    drug_reference: Mapping[str, DrugReferenceEntry] | None = None,
+) -> MedicationLineScan:
     """Find medication lines while using medication headings to scope list entries."""
     medications: list[MedicationSource] = []
     unparsed_segments: list[Segment] = []
-    in_medication_section = False
+    rejected_candidates: list[RejectedMedicationCandidate] = []
+    reference = (
+        drug_reference
+        if drug_reference is not None
+        else load_drug_reference(required=False)
+    )
 
-    for segment in segments:
-        if _is_heading(segment):
-            in_medication_section = bool(
-                re.search(r"\bmedications?\b|\bmedicines?\b", segment.text, re.IGNORECASE)
-            )
-            continue
+    def reject(segment: Segment, name: str | None, rule: str) -> None:
+        rejected_candidates.append(RejectedMedicationCandidate(segment.id, name, rule))
+        logger.warning(
+            "Rejected medication candidate %r in %s by rule %s",
+            name,
+            segment.id,
+            rule,
+            extra={
+                "medication_candidate": name,
+                "medication_segment_id": segment.id,
+                "medication_rejection_rule": rule,
+            },
+        )
 
-        text = segment.text.strip()
-        if not text or text.endswith(":") or (
-            text.isupper() and any(character.isalpha() for character in text)
-        ):
+    for segment in _discharge_medication_segments(segments, reference):
+        in_medication_section = True
+
+        parse_segment = _medication_parse_segment(segment)
+        text = parse_segment.text.strip()
+        if not text or text.endswith(":"):
             continue
 
         prescription_names = _prescription_medication_names(text)
         if prescription_names:
-            medications.extend(
-                MedicationSource(segment, name, None, None, None, None)
-                for name in prescription_names
-            )
+            for name in prescription_names:
+                rule = _non_drug_rule(name)
+                matched_reference = _drug_reference_match(name, reference)
+                has_drug_evidence = (
+                    _has_dosage_form(text)
+                    or _MEDICATION_DOSE.search(text) is not None
+                    or matched_reference is not None
+                )
+                if rule is not None:
+                    reject(segment, name, rule)
+                elif not has_drug_evidence:
+                    reject(segment, name, "missing_drug_evidence")
+                else:
+                    medications.append(
+                        MedicationSource(
+                            segment,
+                            name,
+                            _parse_medication_dose(text),
+                            _parse_medication_frequency(text),
+                            None,
+                            None,
+                            route=_MEDICATION_ROUTE.search(text).group(0)
+                            if _MEDICATION_ROUTE.search(text)
+                            else None,
+                            plain_language_purpose=(
+                                matched_reference.plain_language_purpose
+                                if matched_reference
+                                else None
+                            ),
+                        )
+                    )
             continue
 
-        form_prefix = _MEDICATION_FORM.match(text)
+        has_form = _has_dosage_form(text)
         dose_match = _MEDICATION_DOSE.search(text)
         frequency = _parse_medication_frequency(text)
         route_match = _MEDICATION_ROUTE.search(text)
         name = _parse_medication_name(text)
+        matched_reference = _drug_reference_match(name, reference)
         has_list_marker = bool(_LIST_ITEM.match(text))
         is_medication_candidate = (
-            form_prefix is not None
+            has_form
             or (
                 (dose_match is not None or frequency is not None or route_match is not None)
                 and name is not None
@@ -564,20 +976,45 @@ def scan_medication_lines(segments: list[Segment]) -> MedicationLineScan:
                     or name[0].isupper()
                 )
             )
+            or (
+                matched_reference is not None
+                and (in_medication_section or has_list_marker or bool(name and name[0].isupper()))
+            )
         )
         if not is_medication_candidate:
             continue
 
+        if name is None:
+            unparsed_segments.append(segment)
+            reject(segment, None, "unparseable_candidate")
+            continue
+        non_drug_rule = _non_drug_rule(name)
+        if non_drug_rule is not None:
+            reject(segment, name, non_drug_rule)
+            continue
+        if not (has_form or dose_match is not None or matched_reference is not None):
+            reject(segment, name, "missing_drug_evidence")
+            continue
+
         parsed = parse_medication_segment(
-            segment,
+            parse_segment,
             in_medication_section=in_medication_section,
+            drug_reference=reference,
         )
         if parsed is None or parsed.name is None:
             unparsed_segments.append(segment)
+            reject(segment, name, "unparseable_candidate")
         else:
-            medications.append(parsed)
+            table_name = _table_medication_name(segment)
+            medications.append(
+                replace(
+                    parsed,
+                    segment=segment,
+                    name=table_name or parsed.name,
+                )
+            )
 
-    return MedicationLineScan(medications, unparsed_segments)
+    return MedicationLineScan(medications, unparsed_segments, rejected_candidates)
 
 
 def _prescription_medication_names(text: str) -> list[str]:
@@ -601,8 +1038,10 @@ def find_medication_lines(segments: list[Segment]) -> list[MedicationSource]:
 
 def _is_heading(segment: Segment) -> bool:
     stripped = segment.text.strip()
-    return stripped.endswith(":") or (
-        stripped.isupper() and any(character.isalpha() for character in stripped)
+    return (
+        stripped.endswith(":")
+        or (stripped.isupper() and any(character.isalpha() for character in stripped))
+        or _WOUND_CARE_STANDALONE.fullmatch(stripped) is not None
     )
 
 
@@ -676,6 +1115,10 @@ def number_segments(source_text: str) -> list[Segment]:
             return
         sentence_start = start
         for boundary in _SENTENCE_BOUNDARY.finditer(source_text, start, end):
+            if _MEDICATION_FORM_ABBREVIATION.search(
+                source_text[sentence_start : boundary.start()].rstrip()
+            ):
+                continue
             add_segment(sentence_start, boundary.start())
             sentence_start = boundary.end()
         add_segment(sentence_start, end)
@@ -697,16 +1140,20 @@ def number_segments(source_text: str) -> list[Segment]:
         is_heading = bool(stripped) and (
             stripped.endswith(":")
             or (stripped.isupper() and any(character.isalpha() for character in stripped))
+            or _WOUND_CARE_STANDALONE.fullmatch(stripped) is not None
         )
         is_list_item = bool(_LIST_ITEM.match(content))
+        is_table_line = stripped.startswith("|") or _TABLE_BORDER.match(content) is not None
         if not stripped:
             flush_block()
-        elif is_heading or is_list_item or _INLINE_LABEL.match(content):
+        elif is_heading or is_list_item or is_table_line or _INLINE_LABEL.match(content):
             flush_block()
             block_start = offset
             block_end = offset + len(content)
             block_is_heading = is_heading
             if is_heading:
+                flush_block()
+            elif is_table_line:
                 flush_block()
         else:
             if block_start is None:
@@ -734,6 +1181,30 @@ def _quote_for_ids(source_text: str, source_ids: list[str], segments: dict[str, 
     return source_text[start:end]
 
 
+def _trim_source_quote(quote: str, values: Mapping[str, Any]) -> str:
+    """Keep a <=300-character verbatim window around source-supported values."""
+    if len(quote) <= 300:
+        return quote
+    fields = ("name", "dose", "frequency", "route", "duration_text", "when", "text", "instruction")
+    spans: list[tuple[int, int]] = []
+    for field in fields:
+        value = values.get(field)
+        if not isinstance(value, str) or not value.strip():
+            continue
+        pattern = re.compile(r"\s+".join(re.escape(part) for part in value.split()), re.I)
+        match = pattern.search(quote)
+        if match and match.end() - match.start() <= 300:
+            spans.append((match.start(), match.end()))
+
+    start = spans[0][0] if spans else 0
+    for span_start, span_end in spans[1:]:
+        if max(start, span_start) < min(start + 300, span_end):
+            start = min(start, span_start)
+        elif span_start >= start + 300:
+            continue
+    return quote[start : start + 300]
+
+
 def _resolve_extraction(
     extraction: _CarePlanExtraction,
     source_text: str,
@@ -750,11 +1221,12 @@ def _resolve_extraction(
             }
             if "source_ids" in value:
                 segment_texts = [segments[segment_id].text for segment_id in value["source_ids"]]
-                result["source_quote"] = value.get("quote_override") or _quote_for_ids(
+                source_quote = value.get("quote_override") or _quote_for_ids(
                     source_text,
                     value["source_ids"],
                     segments,
                 )
+                result["source_quote"] = _trim_source_quote(source_quote, result)
                 for key, item in result.items():
                     if isinstance(item, str):
                         result[key] = _missing_text(item)
@@ -784,6 +1256,9 @@ def _used_segment_ids(extraction: _CarePlanExtraction) -> set[str]:
         *extraction.instructions,
         *extraction.condition_on_discharge,
         *extraction.diet,
+        *extraction.stop_medicines,
+        *extraction.wound_care,
+        *extraction.other_advice,
     ]
     return {segment_id for item in items for segment_id in item.source_ids}
 
@@ -806,6 +1281,7 @@ def _medication_extraction(
             "duration_text": parsed.duration_text,
             "route": parsed.route,
             "with_food": parsed.with_food,
+            "plain_language_purpose": parsed.plain_language_purpose,
         },
         context={
             "segments": segments,
@@ -841,6 +1317,7 @@ def _add_deterministic_items(
         for item in extraction.follow_ups
     ]
     lifestyle_advice = list(extraction.lifestyle_advice)
+    other_advice = list(extraction.other_advice)
     latest_heading = ""
 
     for segment in segments:
@@ -864,9 +1341,22 @@ def _add_deterministic_items(
         if segment.id in used_ids:
             continue
         if "care instructions" in latest_heading or "lifestyle" in latest_heading:
-            lifestyle_advice.append(
+            item = _QuotedTextExtraction.model_validate(
+                {"source_ids": [segment.id], "text": _bullet_text(segment.text)},
+                context=context,
+            )
+            lifestyle_advice.append(item)
+            if _LIST_ITEM.match(segment.text) and not SAFETY_CUE.search(segment.text):
+                other_advice.append(item)
+            used_ids.add(segment.id)
+        elif (
+            _OTHER_ADVICE_HEADING.search(latest_heading)
+            and _LIST_ITEM.match(segment.text)
+            and not SAFETY_CUE.search(segment.text)
+        ):
+            other_advice.append(
                 _QuotedTextExtraction.model_validate(
-                    {"source_ids": [segment.id], "text": segment.text},
+                    {"source_ids": [segment.id], "text": _bullet_text(segment.text)},
                     context=context,
                 )
             )
@@ -878,6 +1368,7 @@ def _add_deterministic_items(
                         "source_ids": [segment.id],
                         "instruction": segment.text,
                         "when": _parse_follow_up_when(segment.text),
+                        "bring": _bring_items(segment.text),
                     },
                     context=context,
                 )
@@ -889,8 +1380,13 @@ def _add_deterministic_items(
             "warnings": warnings,
             "follow_ups": follow_ups,
             "lifestyle_advice": lifestyle_advice,
+            "other_advice": other_advice,
         }
     )
+
+
+def _bullet_text(text: str) -> str:
+    return _LIST_ITEM.sub("", text, count=1).strip()
 
 
 _DIAGNOSIS_CITATION = re.compile(r"\[(S\d+)\]", re.IGNORECASE)
@@ -1015,6 +1511,7 @@ def extract_care_plan(
     *,
     client: OpenAI | None = None,
     raw_output_callback: Callable[[str], None] | None = None,
+    drug_reference: Mapping[str, DrugReferenceEntry] | None = None,
 ) -> CarePlan | NeedsReview:
     """Extract a diagnosis summary and deterministically build the rest of the care plan."""
     if client is None:
@@ -1031,7 +1528,10 @@ def extract_care_plan(
             reason="The source summary contains no extractable text.",
         )
     segments_by_id = {segment.id: segment for segment in segments}
-    medication_scan = scan_medication_lines(segments)
+    medication_scan = scan_medication_lines(
+        segments,
+        drug_reference=drug_reference,
+    )
     medication_sources = medication_scan.medications
     model = os.getenv("LLM_MODEL", "llama3.1:8b")
     user_prompt = (
@@ -1058,6 +1558,8 @@ def extract_care_plan(
         "diet": [],
         "follow_ups": [],
         "condition_on_discharge": [],
+        "wound_care": [],
+        "other_advice": [],
     }
     for section in _labelled_section_bodies(segments):
         body_groups = [section.segments]
@@ -1066,6 +1568,23 @@ def extract_care_plan(
         ]
         if len(section_quote) > 300:
             body_groups = [(body_segment,) for body_segment in section.segments]
+        if section.category == "wound_care":
+            for body_segment in section.segments:
+                original_segment = segments_by_id[body_segment.id]
+                if not _LIST_ITEM.match(original_segment.text):
+                    continue
+                quote = source_text[body_segment.start : body_segment.end]
+                section_extractions["wound_care"].append(
+                    _QuotedTextExtraction.model_validate(
+                        {
+                            "source_ids": [body_segment.id],
+                            "quote_override": quote,
+                            "text": body_segment.text,
+                        },
+                        context={"segments": segments_by_id},
+                    )
+                )
+            continue
         for body_group in body_groups:
             source_ids = [body_segment.id for body_segment in body_group]
             quote = source_text[body_group[0].start : body_group[-1].end]
@@ -1079,6 +1598,7 @@ def extract_care_plan(
                             "quote_override": quote,
                             "instruction": text,
                             "when": _parse_follow_up_when(text),
+                            "bring": _bring_items(text),
                         },
                         context=context,
                     )
@@ -1094,6 +1614,26 @@ def extract_care_plan(
                         context=context,
                     )
                 )
+                if section.label == "discharge_instructions":
+                    for body_segment in body_group:
+                        original_segment = segments_by_id[body_segment.id]
+                        if (
+                            _LIST_ITEM.match(original_segment.text)
+                            and not SAFETY_CUE.search(body_segment.text)
+                        ):
+                            body_quote = source_text[
+                                body_segment.start : body_segment.end
+                            ]
+                            section_extractions["other_advice"].append(
+                                _QuotedTextExtraction.model_validate(
+                                    {
+                                        "source_ids": [body_segment.id],
+                                        "quote_override": body_quote,
+                                        "text": body_segment.text,
+                                    },
+                                    context=context,
+                                )
+                            )
 
     medication_items: list[_MedicationExtraction] = []
     for source in medication_sources:
@@ -1152,6 +1692,19 @@ def extract_care_plan(
                 for item in section_extractions["condition_on_discharge"]
             ],
             "diet": [item.model_dump() for item in section_extractions["diet"]],
+            "stop_medicines": [
+                item.model_dump()
+                for item in _stopped_medicine_extractions(segments, segments_by_id)
+            ],
+            "wound_care": [
+                item.model_dump()
+                for item in section_extractions["wound_care"]
+            ],
+            "other_advice": [
+                item.model_dump()
+                for item in section_extractions["other_advice"]
+            ],
+            "continue_previous_medications": _continues_previous_medicines(source_text),
         },
         context={
             "segments": segments_by_id,

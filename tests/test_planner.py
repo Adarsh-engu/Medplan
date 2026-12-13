@@ -3,11 +3,13 @@ from types import SimpleNamespace
 from typing import Any
 from unittest.mock import MagicMock
 
+from medplain.organizer_data import DrugReferenceEntry
 from medplain.planner import (
     extract_care_plan,
     find_medication_lines,
     number_segments,
     parse_medication_segment,
+    scan_medication_lines,
 )
 from medplain.schema import CarePlan
 
@@ -123,7 +125,7 @@ def test_all_detected_medications_are_built_without_model_medication_ids() -> No
     summary = (
         "Diagnosis:\n"
         "Type 2 diabetes.\n"
-        "Medications:\n"
+        "DISCHARGE MEDICATIONS:\n"
         "Tab Metformin 500 mg 1-0-1.\n"
         "Tab Amlodipine 5 mg 1-0-0."
     )
@@ -165,6 +167,156 @@ def test_form_prefix_preserves_multiword_drug_name_and_q8h() -> None:
     assert parsed.name == "Insulin glargine"
     assert parsed.dose == "10 IU"
     assert parsed.frequency == "every 8 hours"
+
+
+def test_full_dosage_forms_and_punctuated_prefixes_are_removed_from_names() -> None:
+    examples = {
+        "Tablet Paracetamol 500 mg": "Paracetamol",
+        "Tab: Metformin 500 mg": "Metformin",
+        "Cap-Amoxicillin 250 mg": "Amoxicillin",
+        "Inj. Ceftriaxone 1 g": "Ceftriaxone",
+        "MDI Salbutamol 100 mcg": "Salbutamol",
+        "Sachet Calcirol 60 mg": "Calcirol",
+    }
+
+    for source, expected_name in examples.items():
+        parsed = parse_medication_segment(number_segments(source)[0])
+
+        assert parsed is not None
+        assert parsed.name == expected_name
+
+
+def test_reference_matches_generic_with_brand_in_parentheses() -> None:
+    reference = {
+        "paracetamol": DrugReferenceEntry(
+            "Paracetamol",
+            ("Paracetamol", "Calpol"),
+            "relieves pain and fever",
+        )
+    }
+    summary = (
+        "DISCHARGE MEDICATIONS:\n"
+        "Tablet Paracetamol (Calpol) 500 mg twice daily."
+    )
+
+    scan = scan_medication_lines(number_segments(summary), drug_reference=reference)
+
+    assert len(scan.medications) == 1
+    assert scan.medications[0].plain_language_purpose == "relieves pain and fever"
+
+
+def test_reference_matches_release_form_suffix() -> None:
+    reference = {
+        "metoprolol succinate": DrugReferenceEntry(
+            "Metoprolol succinate",
+            ("Metoprolol succinate",),
+            "helps control blood pressure",
+        )
+    }
+
+    scan = scan_medication_lines(
+        number_segments(
+            "DISCHARGE MEDICATIONS:\n"
+            "Tab Metoprolol Succinate ER 25 mg once daily."
+        ),
+        drug_reference=reference,
+    )
+
+    assert len(scan.medications) == 1
+    assert scan.medications[0].plain_language_purpose == "helps control blood pressure"
+
+
+def test_candidate_rejections_use_non_drug_rules_and_reference_is_positive_signal(caplog) -> None:
+    summary = (
+        "DISCHARGE MEDICATIONS:\n"
+        "- Tab BP 10 mg daily\n"
+        "- Tab sodium 10 mg daily\n"
+        "- Tab Walk 10 mg daily\n"
+        "- Tab Check 10 mg daily\n"
+        "- BrandX\n"
+        "- Lovenox 40 mg daily"
+    )
+    reference = {
+        "brandx": DrugReferenceEntry(
+            "brandx",
+            ("BrandX",),
+            "helps control blood sugar",
+        )
+    }
+
+    scan = scan_medication_lines(
+        number_segments(summary),
+        drug_reference=reference,
+    )
+
+    assert [med.name for med in scan.medications] == ["BrandX", "Lovenox"]
+    assert scan.medications[0].plain_language_purpose == "helps control blood sugar"
+    assert {rejected.rule for rejected in scan.rejected_candidates} == {
+        "non_drug_lab_or_vital",
+        "non_drug_diet_or_activity",
+        "non_drug_instruction",
+    }
+    assert "by rule non_drug_lab_or_vital" in caplog.text
+    assert "by rule non_drug_diet_or_activity" in caplog.text
+    assert "by rule non_drug_instruction" in caplog.text
+
+
+def test_long_table_medication_quote_is_trimmed_to_verbatim_support() -> None:
+    row = (
+        "| Metformin | 500 mg | twice daily | "
+        + ("unrelated table notes; " * 20)
+    )
+    summary = f"Diagnosis:\nType 2 diabetes.\nDISCHARGE MEDICATIONS:\n{row}"
+    result = extract_care_plan(
+        summary,
+        client=mock_client("Type 2 diabetes. [S2]"),
+    )
+
+    assert isinstance(result, CarePlan)
+    assert len(result.medications) == 1
+    quote = result.medications[0].source_quote
+    assert len(row) > 300
+    assert len(quote) <= 300
+    assert quote in summary
+    assert "Metformin" in quote
+    assert "500 mg" in quote
+    assert "twice daily" in quote
+
+
+def test_pipe_table_rows_are_parsed_as_individual_medications() -> None:
+    summary = (
+        "DISCHARGE MEDICATIONS:\n"
+        "| No | Medicine | Dose | Frequency |\n"
+        "+----+----------+------+-----------+\n"
+        "| 1 | Tab Metformin | 500 mg | 1-0-1 |\n"
+        "| 2 | Tab Amlodipine | 5 mg | 1-0-0 |"
+    )
+
+    medications = find_medication_lines(number_segments(summary))
+
+    assert [
+        (medication.name, medication.dose, medication.frequency)
+        for medication in medications
+    ] == [
+        ("Metformin", "500 mg", "twice a day"),
+        ("Amlodipine", "5 mg", "once daily"),
+    ]
+
+
+def test_pipe_table_brand_name_stays_inside_validated_source_quote() -> None:
+    summary = (
+        "DISCHARGE MEDICATIONS:\n"
+        "| No | Medicine | Dose | Frequency |\n"
+        "+----+----------+------+-----------+\n"
+        "| 1 | Premixed Insulin 30/70 (Human Mixtard 30) | 14 units | 1-0-0 |"
+    )
+
+    result = extract_care_plan(summary, client=mock_client(""))
+
+    assert isinstance(result, CarePlan)
+    medication = result.medications[0]
+    assert medication.name == "Premixed Insulin 30/70 (Human Mixtard 30)"
+    assert medication.name in medication.source_quote
 
 
 def test_medication_frequency_parser_covers_abbreviations_and_schedules() -> None:
@@ -219,7 +371,7 @@ def test_prose_mention_without_dose_is_not_a_medication_line() -> None:
     assert find_medication_lines(segments) == []
 
 
-def test_medication_without_dose_is_kept_and_diagnostic_stays_out_of_render(
+def test_medication_without_dose_needs_allowed_form_and_diagnostic_stays_out_of_render(
     capsys: Any,
 ) -> None:
     from medplain.render_english import render_english
@@ -259,25 +411,22 @@ def test_medication_without_dose_is_kept_and_diagnostic_stays_out_of_render(
     assert capsys.readouterr().err == ""
 
 
-def test_explicit_prescriptions_without_directions_keep_their_names() -> None:
+def test_prescription_names_without_a_drug_signal_are_rejected(caplog: Any) -> None:
     from medplain.render_english import render_english
 
     summary = (
-        "DISCHARGE SUMMARY: Stable after surgery. "
+        "DISCHARGE MEDICATIONS:\n"
         "She was given prescription for Vicodin for pain and Synthroid thyroid "
         "hormone, and otherwise the appropriate wound care instructions."
     )
     result = extract_care_plan(summary, client=mock_client(""))
 
     assert isinstance(result, CarePlan)
-    assert [(item.name, item.dose, item.frequency) for item in result.medications] == [
-        ("Vicodin", None, None),
-        ("Synthroid", None, None),
-    ]
-    rendered = render_english(result)
-    assert "- Vicodin." in rendered
-    assert "- Synthroid." in rendered
-    assert "Take ." not in rendered
+    assert result.medications == []
+    assert "Vicodin" in caplog.text
+    assert "Synthroid" in caplog.text
+    assert "missing_drug_evidence" in caplog.text
+    assert "Take ." not in render_english(result)
 
 
 def test_run_on_medication_line_parses_three_drugs_without_rendering_diagnostics() -> None:
@@ -286,6 +435,7 @@ def test_run_on_medication_line_parses_three_drugs_without_rendering_diagnostics
 
     summary = (
         "Diagnosis: postoperative pain.\n"
+        "DISCHARGE MEDICATIONS:\n"
         "Lasix 40 mg po every morning, Lovenox 40 mg subcu daily, and "
         "Vicodin 5/500 mg po every four to six hours p.r.n."
     )
@@ -316,6 +466,92 @@ def test_run_on_medication_line_parses_three_drugs_without_rendering_diagnostics
     patient_text = render_english(result) + render_telugu(result)
     assert "Medication line was skipped" not in patient_text
     assert "could not be parsed safely" not in patient_text
+
+
+def test_medication_scanner_ignores_medicines_outside_discharge_section() -> None:
+    summary = (
+        "HOSPITAL COURSE:\n"
+        "Metformin 500 mg twice daily was given during admission.\n"
+        "PROCEDURES:\n"
+        "Aspirin 81 mg daily was used perioperatively.\n"
+        "DISCHARGE MEDICATIONS:\n"
+        "Amlodipine 5 mg once daily.\n"
+        "FOLLOW-UP:\n"
+        "Review in two weeks."
+    )
+
+    medications = find_medication_lines(number_segments(summary))
+
+    assert [medication.name for medication in medications] == ["Amlodipine"]
+
+
+def test_medication_scanner_stops_at_next_labelled_section() -> None:
+    summary = (
+        "Rx on discharge:\n"
+        "Metformin 500 mg twice daily.\n"
+        "Diet: low salt.\n"
+        "Aspirin 81 mg daily."
+    )
+
+    medications = find_medication_lines(number_segments(summary))
+
+    assert [medication.name for medication in medications] == ["Metformin"]
+
+
+def test_medication_scanner_stops_at_next_all_caps_heading() -> None:
+    summary = (
+        "DISCHARGE MEDICATIONS:\n"
+        "Metformin 500 mg twice daily.\n"
+        "INVESTIGATIONS\n"
+        "Aspirin 81 mg once daily."
+    )
+
+    medications = find_medication_lines(number_segments(summary))
+
+    assert [medication.name for medication in medications] == ["Metformin"]
+
+
+def test_all_caps_medication_line_does_not_end_the_discharge_section() -> None:
+    summary = (
+        "DISCHARGE MEDICATIONS:\n"
+        "TAB METFORMIN 500 MG TWICE DAILY\n"
+        "TAB AMLODIPINE 5 MG ONCE DAILY\n"
+        "FOLLOW-UP:\n"
+        "Review in two weeks."
+    )
+
+    medications = find_medication_lines(number_segments(summary))
+
+    assert [medication.name for medication in medications] == [
+        "METFORMIN",
+        "AMLODIPINE",
+    ]
+
+
+def test_discharge_medication_heading_variants_are_recognized() -> None:
+    headings = (
+        "DISCHARGE MEDICATIONS:",
+        "MEDICATIONS ON DISCHARGE:",
+        "Rx on discharge:",
+        "Medications at Discharge:",
+        "TREATMENT ADVISED ON DISCHARGE:",
+        "DISCHARGE ADVICE - MEDICINES:",
+        "ADV ON DISCHARGE -",
+    )
+
+    for heading in headings:
+        medications = find_medication_lines(
+            number_segments(f"{heading}\nTab Metformin 500 mg twice daily.")
+        )
+        assert [medication.name for medication in medications] == ["Metformin"], heading
+
+
+def test_stopped_medications_heading_is_not_a_discharge_medication_section() -> None:
+    medications = find_medication_lines(
+        number_segments("MEDICINES TO BE STOPPED:\nTab Aspirin 81 mg daily.")
+    )
+
+    assert medications == []
 
 
 def test_post_pass_fills_safety_lifestyle_and_follow_up_items() -> None:
@@ -357,6 +593,80 @@ def test_labeled_followup_and_condition_segments_are_counted_as_used() -> None:
     }
     assert any("FOLLOWUP" in text for text in used_texts)
     assert any("Stable." in text for text in used_texts)
+
+
+def test_stopped_medicine_keeps_name_and_strength_but_not_reason() -> None:
+    summary = (
+        "Diagnosis:\nType 2 diabetes.\n"
+        "MEDICINES TO BE STOPPED:\n"
+        "- Tab Metformin 500 mg - due to side effects.\n"
+        "DISCHARGE MEDICATIONS:\n"
+        "Tab Amlodipine 5 mg once daily."
+    )
+
+    result = extract_care_plan(summary, client=mock_client(""))
+
+    assert isinstance(result, CarePlan)
+    assert [(item.text, item.source_quote) for item in result.stop_medicines] == [
+        ("Metformin 500 mg", "Metformin 500 mg")
+    ]
+    assert [item.name for item in result.medications] == ["Amlodipine"]
+
+
+def test_wound_care_and_other_advice_are_extracted_from_bullets() -> None:
+    summary = (
+        "Diagnosis:\nType 2 diabetes.\n"
+        "DISCHARGE INSTRUCTIONS:\n"
+        "- Take temperature daily.\n"
+        "Wound care:\n"
+        "- Keep dressing clean and dry.\n"
+        "GENERAL ADVICE:\n"
+        "- Keep a daily record of glucose.\n"
+        "FOLLOWUP:\n"
+        "Review in two weeks. Bring your glucose log and medication list."
+    )
+
+    result = extract_care_plan(summary, client=mock_client(""))
+
+    assert isinstance(result, CarePlan)
+    assert [item.text for item in result.wound_care] == [
+        "Keep dressing clean and dry."
+    ]
+    assert [item.text for item in result.other_advice] == [
+        "Take temperature daily.",
+        "Keep a daily record of glucose.",
+    ]
+    assert result.follow_ups[0].bring == ["glucose log", "medication list"]
+
+
+def test_absent_stopped_medicines_and_wound_care_default_empty() -> None:
+    summary = (
+        "Diagnosis:\nType 2 diabetes.\n"
+        "FOLLOWUP:\nReview in two weeks."
+    )
+
+    result = extract_care_plan(summary, client=mock_client(""))
+
+    assert isinstance(result, CarePlan)
+    assert result.stop_medicines == []
+    assert result.wound_care == []
+    assert result.other_advice == []
+    assert result.continue_previous_medications is False
+    assert result.follow_ups[0].bring == []
+
+
+def test_continue_previous_medications_requires_explicit_source_text() -> None:
+    for instruction, expected in (
+        ("Continue previous medicines as advised.", True),
+        ("Do not continue previous medicines.", False),
+        ("No instruction about previous medicines.", False),
+    ):
+        summary = f"Diagnosis:\nType 2 diabetes.\n{instruction}"
+
+        result = extract_care_plan(summary, client=mock_client(""))
+
+        assert isinstance(result, CarePlan)
+        assert result.continue_previous_medications is expected
 
 
 def test_diagnosis_summary_deduplicates_identical_and_contained_sentences() -> None:

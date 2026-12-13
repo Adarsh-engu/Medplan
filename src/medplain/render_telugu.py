@@ -52,6 +52,17 @@ def render_telugu(
                 if medication.dose
                 else None
             )
+            purpose = ""
+            if medication.plain_language_purpose:
+                purpose_translation = _get_translation(
+                    translations,
+                    "medication_purpose",
+                    index,
+                )
+                if purpose_translation is None or purpose_translation.needs_translation_review:
+                    sections.append(f"- {medication.source_quote}")
+                    continue
+                purpose = f" ({purpose_translation.text})"
             components: list[TranslationResult] = []
             if medication.frequency:
                 components.append(
@@ -108,9 +119,11 @@ def render_telugu(
             elif components:
                 medicine_details = f"{name} {dose}" if dose else name
                 instructions = ", ".join(component.text for component in components)
-                sections.append(f"- {medicine_details}: {instructions} తీసుకోండి.")
+                sections.append(
+                    f"- {medicine_details}{purpose}: {instructions} తీసుకోండి."
+                )
             else:
-                sections.append(f"- {name}{f' {dose}' if dose else ''}.")
+                sections.append(f"- {name}{f' {dose}' if dose else ''}{purpose}.")
 
     diagnosis = _get_translation(translations, "diagnosis_summary")
     if diagnosis is not None and not diagnosis.needs_translation_review:

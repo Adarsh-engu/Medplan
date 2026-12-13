@@ -72,6 +72,18 @@ def test_renderer_matches_golden_output() -> None:
     )
 
 
+def test_reference_purpose_is_included_in_patient_render() -> None:
+    plan = make_plan()
+    medication = plan.medications[0].model_copy(
+        update={"plain_language_purpose": "helps control blood sugar"}
+    )
+    plan = plan.model_copy(update={"medications": [medication, *plan.medications[1:]]})
+
+    rendered = render_english(plan)
+
+    assert "- Metformin (helps control blood sugar): Take 500 mg" in rendered
+
+
 def test_checker_verifies_rendered_facts() -> None:
     plan = make_plan()
 

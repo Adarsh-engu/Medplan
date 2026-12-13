@@ -182,3 +182,54 @@ def test_cli_loads_project_env_for_router_without_overriding_process_env(
         provider_client.chat.completions.create.call_args.kwargs["timeout"].read == 60
     )
     assert "model: gemini process-model key 1" in capsys.readouterr().out
+
+
+def test_submit_check_command_validates_the_requested_file(
+    tmp_path: Path,
+    monkeypatch,
+    capsys,
+) -> None:
+    predictions = tmp_path / "predictions.jsonl"
+    monkeypatch.setattr(cli, "check_submission_file", lambda path, split: [])
+
+    assert cli.main(["submit", "--check", "--file", str(predictions)]) == 0
+
+    assert "Valid test submission" in capsys.readouterr().out
+
+
+def test_submit_passes_resume_chunk_options_to_exporter(
+    tmp_path: Path,
+    monkeypatch,
+) -> None:
+    received: dict[str, object] = {}
+
+    def fake_export(split: str, output_path: Path, **options: object) -> int:
+        received["split"] = split
+        received["output_path"] = output_path
+        received.update(options)
+        return 0
+
+    monkeypatch.setattr(cli, "export_submission", fake_export)
+
+    assert cli.main(
+        [
+            "submit",
+            "--split",
+            "dev",
+            "--out",
+            str(tmp_path / "predictions.jsonl"),
+            "--resume",
+            "--limit",
+            "25",
+            "--sleep",
+            "0.5",
+        ]
+    ) == 0
+
+    assert received == {
+        "split": "dev",
+        "output_path": tmp_path / "predictions.jsonl",
+        "resume": True,
+        "limit": 25,
+        "sleep_seconds": 0.5,
+    }

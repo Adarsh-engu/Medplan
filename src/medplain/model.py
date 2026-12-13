@@ -1,6 +1,7 @@
 """Provider failover for OpenAI-compatible chat-completion APIs."""
 
 import os
+import time
 from dataclasses import dataclass
 from types import SimpleNamespace
 from typing import Any
@@ -25,6 +26,8 @@ _TRANSLATION_TIMEOUT = httpx.Timeout(
     write=60.0,
     pool=20.0,
 )
+_RETRY_BACKOFF_SECONDS = (2, 5, 15, 30, 60)
+_IMMEDIATE_FAILOVER_STATUSES = {400, 401, 404}
 
 
 @dataclass(frozen=True)
@@ -52,7 +55,7 @@ class ModelAttempt:
 
 
 class ModelUnavailableError(RuntimeError):
-    """All configured provider keys failed with a retryable error."""
+    """All configured provider attempts failed."""
 
     def __init__(self, failures: list[str]) -> None:
         self.failures = tuple(failures)
@@ -120,93 +123,101 @@ class CompletionRouter:
         requested_model = request.pop("model", None)
         model_role = request.pop("model_role", "extraction")
         requested_timeout = request.pop("timeout", None)
-        attempts = [
-            (provider, key_index, api_key)
-            for provider in self.providers
-            for key_index, api_key in enumerate(provider.api_keys, start=1)
-        ]
-
-        for provider in self.providers:
+        for provider_index, provider in enumerate(self.providers):
             if not provider.api_keys:
                 failures.append(f"{provider.name}: no API keys configured")
-        for attempt_index, (provider, key_index, api_key) in enumerate(attempts):
-            next_attempt = (
-                attempts[attempt_index + 1]
-                if attempt_index + 1 < len(attempts)
-                else None
+                continue
+
+            provider_failure: tuple[int, str] | None = None
+            model_name = (
+                provider.translation_model
+                if model_role == "translation"
+                else provider.model
             )
-            client = OpenAI(
-                base_url=provider.base_url,
-                api_key=api_key,
-                max_retries=0,
-                timeout=requested_timeout or _COMPLETION_TIMEOUT,
-            )
-            try:
-                model_name = (
-                    provider.translation_model
-                    if model_role == "translation"
-                    else provider.model
-                )
-                response = client.chat.completions.create(
-                    model=model_name or requested_model or provider.model,
+            for retry_index in range(len(_RETRY_BACKOFF_SECONDS) + 1):
+                key_index = retry_index % len(provider.api_keys) + 1
+                api_key = provider.api_keys[key_index - 1]
+                client = OpenAI(
+                    base_url=provider.base_url,
+                    api_key=api_key,
+                    max_retries=0,
                     timeout=requested_timeout or _COMPLETION_TIMEOUT,
-                    **request,
                 )
-            except APIStatusError as error:
-                status_code = error.status_code
-                if status_code != 429 and not 500 <= status_code < 600:
-                    raise
-                reason = (
-                    "429 rate limited"
-                    if status_code == 429
-                    else f"HTTP {status_code} server error"
-                )
-                failures.append(
-                    f"{provider.name} {model_name} key {key_index}: {reason}"
-                )
-                if next_attempt is not None:
-                    next_provider, next_key_index, _ = next_attempt
-                    next_label = (
-                        f"key {next_key_index}"
-                        if next_provider.name == provider.name
-                        else f"{next_provider.name} key {next_key_index}"
+                try:
+                    response = client.chat.completions.create(
+                        model=model_name or requested_model or provider.model,
+                        timeout=requested_timeout or _COMPLETION_TIMEOUT,
+                        **request,
                     )
+                except APIStatusError as error:
+                    status_code = error.status_code
+                    reason = (
+                        "429 rate limited"
+                        if status_code == 429
+                        else f"HTTP {status_code} server error"
+                        if 500 <= status_code < 600
+                        else f"HTTP {status_code}"
+                    )
+                    failures.append(
+                        f"{provider.name} {model_name} key {key_index}: {reason}"
+                    )
+                    provider_failure = (key_index, reason)
+                    if status_code in _IMMEDIATE_FAILOVER_STATUSES:
+                        break
+                    if status_code != 429 and not 500 <= status_code < 600:
+                        raise
+                    if retry_index < len(_RETRY_BACKOFF_SECONDS):
+                        delay = _RETRY_BACKOFF_SECONDS[retry_index]
+                        print(
+                            f"{provider.name} key {key_index}: {reason}, "
+                            f"retrying in {delay}s"
+                        )
+                        time.sleep(delay)
+                except (
+                    APITimeoutError,
+                    APIConnectionError,
+                    TimeoutError,
+                    ConnectionError,
+                ) as error:
+                    reason = (
+                        "timeout"
+                        if isinstance(error, (APITimeoutError, TimeoutError))
+                        else "connection error"
+                    )
+                    failures.append(
+                        f"{provider.name} {model_name} key {key_index}: {reason}"
+                    )
+                    provider_failure = (key_index, reason)
+                    if key_index < len(provider.api_keys):
+                        print(
+                            f"{provider.name} key {key_index}: {reason}, "
+                            f"trying key {key_index + 1}"
+                        )
+                        continue
+                    break
+                else:
+                    self.last_attempt = ModelAttempt(
+                        provider=provider.name,
+                        model=model_name,
+                        key_index=key_index,
+                    )
+                    return response
+
+            if provider_failure is not None:
+                next_provider = next(
+                    (
+                        candidate
+                        for candidate in self.providers[provider_index + 1 :]
+                        if candidate.api_keys
+                    ),
+                    None,
+                )
+                if next_provider is not None:
+                    key_index, reason = provider_failure
                     print(
                         f"{provider.name} key {key_index}: {reason}, "
-                        f"trying {next_label}"
+                        f"trying {next_provider.name} key 1"
                     )
-            except (
-                APITimeoutError,
-                APIConnectionError,
-                TimeoutError,
-                ConnectionError,
-            ) as error:
-                reason = (
-                    "timeout"
-                    if isinstance(error, (APITimeoutError, TimeoutError))
-                    else "connection error"
-                )
-                failures.append(
-                    f"{provider.name} {model_name} key {key_index}: {reason}"
-                )
-                if next_attempt is not None:
-                    next_provider, next_key_index, _ = next_attempt
-                    next_label = (
-                        f"key {next_key_index}"
-                        if next_provider.name == provider.name
-                        else f"{next_provider.name} key {next_key_index}"
-                    )
-                    print(
-                        f"{provider.name} key {key_index}: {reason}, "
-                        f"trying {next_label}"
-                    )
-            else:
-                self.last_attempt = ModelAttempt(
-                    provider=provider.name,
-                    model=model_name,
-                    key_index=key_index,
-                )
-                return response
 
         raise ModelUnavailableError(failures)
 

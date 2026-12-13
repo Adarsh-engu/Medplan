@@ -7,3 +7,7 @@ src/medplain.egg-info/
 data/
 .cache/
 med.rar
+samples/
+dev_predictions.jsonl
+webui.patch.txt
+truth_subset.jsonl

@@ -59,9 +59,11 @@ Open `http://127.0.0.1:8000`. The app accepts pasted summary text or a `.txt` up
 |-- src/medplain/
 |   |-- __init__.py              # Package metadata/docstring
 |   |-- __main__.py              # Enables `python -m medplain`
+|   |-- organizer_data.py        # Resolves H2_DATA_DIR and reads organiser IDs, summaries, reference CSV
+|   |-- submit.py                # Builds, checks, and writes organiser JSONL submissions
 |   |-- schema.py                # Pydantic v2 care-plan types and source-quote validation
 |   |-- planner.py               # Numbered segments, deterministic medication/section parsing,
-|   |                               # diagnosis LLM call, validation, backfill, and review result
+|   |                               # candidate rejection logs, diagnosis LLM call, quote bounds
 |   |-- model.py                 # Gemini/Groq key rotation, transient-error failover, timeouts
 |   |-- safety.py                # Shared clinical safety-cue regex
 |   |-- check.py                 # Grounding, required-section, coverage, and review verdicts
@@ -81,6 +83,7 @@ Open `http://127.0.0.1:8000`. The app accepts pasted summary text or a `.txt` up
     |-- test_render_telugu.py    # Telugu output, review state, and citation tests
     |-- test_translate_te.py     # Translation masking and language guard tests
     |-- test_cli.py              # CLI behavior and dotenv tests
+    |-- test_submit.py           # Submission mapping, JSONL validation, and failure fallback
     `-- test_web.py              # Route behavior with a stubbed pipeline
 ```
 
@@ -102,8 +105,13 @@ Open `http://127.0.0.1:8000`. The app accepts pasted summary text or a `.txt` up
 
 - Python package scaffold, schemas, synthetic samples, CLI, web UI, renderers, and pytest/Ruff setup.
 - Deterministic medication parsing/backfill and labelled-section mapping; missing medication candidates and required sections affect review status.
+- Stop-medicine names/strengths, wound-care bullets, other care-instruction bullets, continuation of previous medicines, and follow-up bring lists are extracted deterministically in the planner.
+- Medication candidates are rejected when their names match lab/vital, diet/activity, or instruction patterns, or when they lack a dosage form, unit dose, or positive drug-reference match. Reference aliases also provide patient-friendly purpose text.
+- Organiser CSV and summary reads go through `organizer_data.py`, resolving `H2_DATA_DIR` from project `.env` or defaulting to `data/H2_Discharge_Summary_to_Care_Plan`.
+- Source quotes longer than 300 characters are reduced to a <=300-character verbatim fragment around supporting values.
 - Ordered Gemini/Groq provider and key failover, explicit request timeouts, attempt diagnostics, and CLI loading of project-root `.env` without overriding process environment.
 - Telugu translation batching, disk caching, provider-specific fast translation models, protected clinical terms, common-English guard, review-aware verdicts, and citation stripping in both patient renders.
+- `submit` exports each organiser ID exactly once to JSONL, writes minimal valid objects for per-summary failures, and checks required fields, IDs, JSON syntax, and string limits before replacing the output.
 - CLI and web use the same provider router; web loads project-root `.env` before pipeline execution. CLI reports translation call and cache-hit counts.
 - Faithfulness comparison recognizes the listed medical forms (for example `hypothyroid`/`hypothyroidism`) while still rejecting unrelated invented words.
 - Last validation before the current batching/cache work: `python -m pytest -q` passed 78 tests; `ruff check .` and `git diff --check` passed.
@@ -112,13 +120,14 @@ Open `http://127.0.0.1:8000`. The app accepts pasted summary text or a `.txt` up
 
 - The working tree contains uncommitted implementation changes. Preserve them; inspect `git status --short` before editing or staging.
 - `README.md` has been updated for translation batching and provider-specific models, but the Python API section still documents direct Ollama/OpenAI-compatible use separately from the CLI/web provider router.
-- Current test suite and Ruff need a final run after translation batching/cache changes.
+- Dev planner run with diagnosis stubbed: 200 summaries processed, 0 raised, 892 medicines extracted against 895 truth medicines; 41 predictions did not match a truth generic for that summary.
+- Latest validation: `python -m pytest -q` passed 107 tests; `ruff check .` and `git diff --check` passed. Minimal valid JSONL fixtures passed the checker against all 200 dev and 300 test IDs.
 
 ### Next
 
-1. Complete test/lint validation and review the current changes; do not stage `.env` or unrelated local artifacts.
-2. Inspect the ignored organiser pack and gold examples before implementing the submission adapter; do not commit organiser data.
-3. Implement the command that writes `submission/H2_predictions.jsonl`, validate exactly one valid JSON object per each of the 300 test IDs with the organiser evaluator, then produce the required fresh-clone submission layout.
+1. Run the test-split exporter with configured model credentials and validate its 300 records with the organiser evaluator.
+2. Review the current uncommitted changes; do not stage `.env`, organiser data, or unrelated local artifacts.
+3. Produce the required fresh-clone submission layout and confirm the archive contains no local data or credentials.
 
 
 - This project is our entry for Zenith 2K26 problem HC-02. The organiser pack is in data/H2_Discharge_Summary_to_Care_Plan/ and must never be committed; data/, .env and .cache/ stay in .gitignore.

@@ -280,6 +280,55 @@ def test_second_run_uses_disk_cache_without_translation_calls() -> None:
     assert second_run == first_run
 
 
+def test_reference_purpose_is_translated_and_rendered_in_telugu() -> None:
+    from medplain.render_telugu import render_telugu
+    from medplain.schema import CarePlan
+
+    summary = "Type 2 diabetes. Metformin 500 mg twice daily with food."
+    plan = CarePlan.model_validate(
+        {
+            "diagnosis_summary": {
+                "text": "Type 2 diabetes.",
+                "source_quote": "Type 2 diabetes.",
+            },
+            "medications": [
+                {
+                    "name": "Metformin",
+                    "dose": "500 mg",
+                    "frequency": "twice daily",
+                    "with_food": True,
+                    "plain_language_purpose": "helps control blood sugar",
+                    "source_quote": "Metformin 500 mg twice daily with food.",
+                }
+            ],
+            "warnings": [],
+            "follow_ups": [],
+            "lifestyle_advice": [],
+        },
+        context={"source_text": summary},
+    )
+    client = MagicMock()
+    client.chat.completions.create.return_value = SimpleNamespace(
+        choices=[
+            SimpleNamespace(
+                message=SimpleNamespace(
+                    content=json.dumps(
+                        ["రకం 2 మధుమేహం.", "రక్తంలో చక్కెరను నియంత్రిస్తుంది"],
+                        ensure_ascii=False,
+                    )
+                )
+            )
+        ]
+    )
+
+    translations = translate_plan_items(plan, client=client)
+    rendered = render_telugu(plan, translations)
+
+    assert translations.model_calls == 1
+    assert translations["medication_purpose:0"].text == "రక్తంలో చక్కెరను నియంత్రిస్తుంది"
+    assert "(రక్తంలో చక్కెరను నియంత్రిస్తుంది)" in rendered
+
+
 def test_protected_drug_dose_unit_and_doctor_name_are_masked_and_restored() -> None:
     from medplain.render_telugu import render_telugu
     from medplain.schema import CarePlan

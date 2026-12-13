@@ -100,6 +100,23 @@ The CLI and web app use the Gemini/Groq provider router. Configure
 `LLM_PROVIDER_ORDER`, provider API keys, endpoints, and extraction models in
 `.env` using `.env.example` as a template. Provider-specific translation models
 are configurable with `GEMINI_TRANSLATE_MODEL` and `GROQ_TRANSLATE_MODEL`.
+The competition pack is read from `H2_DATA_DIR` in `.env`, defaulting to
+`data/H2_Discharge_Summary_to_Care_Plan`; organiser data stays local and ignored by Git.
+
+## Organizer submissions
+
+Export dev predictions to a separate file, or create the test submission at the
+organizer's default path:
+
+```bash
+python -m medplain submit --split dev --out dev_predictions.jsonl
+python -m medplain submit --split test
+python -m medplain submit --check --file submission/H2_predictions.jsonl
+```
+
+The checker defaults to the test ID list; pass `--split dev` to check a dev
+export. Every requested ID is written once. A summary that fails extraction or
+translation receives a minimal valid prediction so the batch continues.
 
 ## Web interface
 

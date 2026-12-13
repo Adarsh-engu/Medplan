@@ -1,150 +1,323 @@
 <!doctype html>
 <html lang="en">
 <head>
-  <meta charset="utf-8">
-  <meta name="viewport" content="width=device-width, initial-scale=1">
-  <title>medplain - discharge summary</title>
-  <style>
-    :root {
-      color-scheme: light;
-      font-family: "Segoe UI", Arial, sans-serif;
-      color: #17212b;
-      background: #f3f6f8;
-    }
-    body { margin: 0; }
-    main { max-width: 1100px; margin: 0 auto; padding: 28px 20px 56px; }
-    h1 { margin: 0 0 8px; font-size: 1.8rem; }
-    .intro { margin: 0 0 24px; color: #526170; }
-    form, .panel, details, .error {
-      background: #fff;
-      border: 1px solid #d8e0e6;
-      border-radius: 10px;
-    }
-    form { padding: 18px; }
-    label { display: block; font-weight: 650; margin-bottom: 8px; }
-    textarea {
-      display: block;
-      width: 100%;
-      min-height: 190px;
-      box-sizing: border-box;
-      padding: 12px;
-      resize: vertical;
-      border: 1px solid #bcc8d1;
-      border-radius: 6px;
-      font: inherit;
-    }
-    .upload { margin: 16px 0; }
-    input[type="file"] { display: block; margin-top: 8px; }
-    button {
-      border: 0;
-      border-radius: 6px;
-      padding: 11px 18px;
-      color: #fff;
-      background: #145da0;
-      font: inherit;
-      font-weight: 650;
-      cursor: pointer;
-    }
-    button:disabled { background: #718395; cursor: wait; }
-    #loading { display: none; margin-left: 12px; color: #526170; }
-    .verdict {
-      margin: 26px 0 16px;
-      padding: 15px 18px;
-      border-radius: 8px;
-      font-size: 1.3rem;
-      font-weight: 750;
-    }
-    .verified { background: #e5f5ec; color: #17613a; }
-    .flagged { background: #fff0e8; color: #922f18; }
-    .language-status { margin: 0 0 8px; font-size: .92rem; font-weight: 700; }
-    .review-why { margin: 0 0 12px; color: #922f18; font-size: .92rem; }
-    .error { margin-top: 24px; padding: 16px; color: #922f18; }
-    .panels { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 16px; }
-    .panel { min-width: 0; padding: 18px; }
-    .panel h2 { margin: 0 0 12px; font-size: 1.2rem; }
-    pre {
-      margin: 0;
-      white-space: pre-wrap;
-      overflow-wrap: anywhere;
-      font: inherit;
-      line-height: 1.55;
-    }
-    mark.unverified { background: #ffd166; color: #5a2600; font-weight: 750; }
-    .coverage { margin: 12px 0 0; color: #526170; font-size: .92rem; }
-    details { margin-top: 12px; padding: 13px 16px; }
-    summary { cursor: pointer; font-weight: 650; }
-    details pre { margin-top: 12px; }
-    @media (max-width: 720px) {
-      main { padding: 20px 14px 40px; }
-      .panels { grid-template-columns: 1fr; }
-    }
-  </style>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>medplain: discharge summary to care plan</title>
+<style>
+  :root {
+    --ink: #111827;
+    --muted: #4b5563;
+    --line: #d8dbe2;
+    --bg: #f6f7f9;
+    --ok: #15803d;
+    --ok-bg: #ecfdf3;
+    --bad: #b91c1c;
+    --bad-bg: #fef2f2;
+    --warn: #92400e;
+    --warn-bg: #fffbeb;
+  }
+  * { box-sizing: border-box; }
+  body {
+    margin: 0;
+    background: var(--bg);
+    color: var(--ink);
+    font-family: system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
+    font-size: 17px;
+    line-height: 1.5;
+  }
+  header, main { max-width: 1180px; margin: 0 auto; padding: 0 20px; }
+  header { padding-top: 28px; padding-bottom: 8px; }
+  h1 { margin: 0; font-size: 30px; letter-spacing: -0.01em; }
+  .sub { margin: 6px 0 0; color: var(--muted); }
+  .new {
+    display: inline-block;
+    margin-top: 14px;
+    font-size: 15px;
+    color: #1d4ed8;
+    text-decoration: none;
+  }
+  .new:hover { text-decoration: underline; }
+  .card {
+    background: #fff;
+    border: 1px solid var(--line);
+    border-radius: 10px;
+    padding: 18px;
+    margin: 18px 0;
+  }
+  label.field { display: block; font-weight: 600; margin-bottom: 6px; }
+  textarea {
+    width: 100%;
+    min-height: 240px;
+    padding: 12px;
+    border: 1px solid var(--line);
+    border-radius: 8px;
+    font-family: ui-monospace, "Cascadia Mono", Consolas, monospace;
+    font-size: 14px;
+    line-height: 1.45;
+    resize: vertical;
+  }
+  .row { display: flex; flex-wrap: wrap; gap: 22px; align-items: center; margin-top: 14px; }
+  .hint { color: var(--muted); font-size: 15px; }
+  button {
+    background: #1d4ed8;
+    color: #fff;
+    border: 0;
+    border-radius: 8px;
+    padding: 12px 22px;
+    font-size: 17px;
+    font-weight: 600;
+    cursor: pointer;
+  }
+  button:hover { background: #1e40af; }
+  button:disabled { background: #93a4c9; cursor: progress; }
+  .error {
+    border: 1px solid #fca5a5;
+    background: var(--bad-bg);
+    color: var(--bad);
+    border-radius: 10px;
+    padding: 14px 16px;
+    margin: 18px 0;
+  }
+  .verdict {
+    border: 1px solid var(--line);
+    border-left-width: 8px;
+    border-radius: 10px;
+    padding: 16px 18px;
+    margin: 18px 0;
+    background: #fff;
+  }
+  .verdict.ok { border-left-color: var(--ok); background: var(--ok-bg); }
+  .verdict.bad { border-left-color: var(--bad); background: var(--bad-bg); }
+  .verdict.warn { border-left-color: var(--warn); background: var(--warn-bg); }
+  .badge { font-size: 26px; font-weight: 700; letter-spacing: 0.04em; }
+  .verdict.ok .badge { color: var(--ok); }
+  .verdict.bad .badge { color: var(--bad); }
+  .verdict.warn .badge { color: var(--warn); }
+  .headline { margin: 6px 0 0; }
+  .meta { margin: 8px 0 0; color: var(--muted); font-size: 15px; }
+  .reasons { margin: 10px 0 0; padding-left: 20px; }
+  .reasons li { margin: 4px 0; }
+  .panels { display: grid; grid-template-columns: 1fr 1fr; gap: 18px; margin: 18px 0; }
+  .panel {
+    background: #fff;
+    border: 1px solid var(--line);
+    border-radius: 10px;
+    padding: 16px 18px;
+    min-width: 0;
+  }
+  .panel h2 {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 10px;
+    margin: 0 0 12px;
+    font-size: 20px;
+  }
+  .chip {
+    font-size: 13px;
+    font-weight: 700;
+    letter-spacing: 0.04em;
+    border-radius: 999px;
+    padding: 4px 10px;
+  }
+  .chip.ok { background: var(--ok-bg); color: var(--ok); border: 1px solid #86efac; }
+  .chip.bad { background: var(--bad-bg); color: var(--bad); border: 1px solid #fca5a5; }
+  pre.render {
+    margin: 0;
+    white-space: pre-wrap;
+    overflow-wrap: break-word;
+    font-family: ui-monospace, "Cascadia Mono", Consolas, monospace;
+    font-size: 15px;
+    line-height: 1.55;
+  }
+  pre.render.te {
+    font-family: "Nirmala UI", "Noto Sans Telugu", "Gautami", ui-monospace, monospace;
+    font-size: 16px;
+  }
+  mark.flag {
+    background: #fde68a;
+    color: #7c2d12;
+    border-bottom: 2px solid #d97706;
+    border-radius: 2px;
+    padding: 0 1px;
+  }
+  .coverage { margin: 12px 0 0; color: var(--muted); font-size: 15px; }
+  .why { margin: 10px 0 0; font-size: 15px; color: var(--bad); }
+  details { margin-top: 12px; }
+  summary { cursor: pointer; color: #1d4ed8; font-size: 15px; }
+  details pre {
+    margin: 10px 0 0;
+    padding: 12px;
+    background: #f9fafb;
+    border: 1px solid var(--line);
+    border-radius: 8px;
+    font-size: 13px;
+    overflow-x: auto;
+    white-space: pre-wrap;
+  }
+  details ul { margin: 8px 0 0; padding-left: 20px; font-size: 15px; }
+  #working {
+    position: fixed;
+    inset: 0;
+    display: grid;
+    place-items: center;
+    background: rgba(246, 247, 249, 0.96);
+    z-index: 10;
+  }
+  #working[hidden] { display: none; }
+  .working-card {
+    text-align: center;
+    padding: 34px 44px;
+    background: #fff;
+    border: 1px solid var(--line);
+    border-radius: 14px;
+    box-shadow: 0 12px 34px rgba(17, 24, 39, 0.1);
+  }
+  .spinner {
+    width: 46px;
+    height: 46px;
+    margin: 0 auto 16px;
+    border: 4px solid #c7d2fe;
+    border-top-color: #1d4ed8;
+    border-radius: 50%;
+    animation: spin 0.9s linear infinite;
+  }
+  @keyframes spin { to { transform: rotate(360deg); } }
+  .working-title { font-size: 20px; font-weight: 600; margin: 0; }
+  .working-note { color: var(--muted); margin: 8px 0 0; max-width: 420px; }
+  @media (max-width: 900px) {
+    .panels { grid-template-columns: 1fr; }
+  }
+</style>
 </head>
 <body>
-<main>
+<header>
   <h1>medplain</h1>
-  <p class="intro">Turn a discharge summary into a care plan for review.</p>
-  <form method="post" enctype="multipart/form-data" id="summary-form">
-    <label for="summary-text">Paste discharge summary</label>
-    <textarea id="summary-text" name="summary_text" placeholder="Paste text here...">{{ source_text }}</textarea>
-    <div class="upload">
-      <label for="summary-file">Or upload a .txt file</label>
-      <input id="summary-file" name="summary_file" type="file" accept=".txt,text/plain">
-    </div>
-    <button id="submit-button" type="submit">Create care plan</button>
-    <span id="loading" role="status">Processing summary. This may take 30–90 seconds…</span>
-  </form>
-
+  <p class="sub">
+    Discharge summary in, plain-language care plan out, in English and Telugu,
+    with a faithfulness check against the source.
+  </p>
+  {% if result %}<a class="new" href="/">Try another summary</a>{% endif %}
+</header>
+<main>
   {% if error %}
-  <div class="error" role="alert">{{ error }}</div>
+  <div class="error">{{ error }}</div>
   {% endif %}
 
   {% if result %}
-    <div class="verdict {{ 'verified' if result.verdict == 'VERIFIED' else 'flagged' }}"
-         role="status">{{ result.verdict }}</div>
-    {% if result.needs_review %}
-      <div class="error">The model output needs review. Raw output is shown below.</div>
-      <details>
-        <summary>Raw model output</summary>
-        <pre>{{ result.raw_model_output }}</pre>
-      </details>
-    {% else %}
-      <div class="panels">
-        <section class="panel">
-          <h2>English</h2>
-          <pre>{{ result.english_html }}</pre>
-          <p class="coverage">{{ result.english_coverage }}</p>
-        </section>
-        <section class="panel">
-          <h2>తెలుగు</h2>
-          <p class="language-status {{ 'verified' if result.telugu_status == 'VERIFIED' else 'flagged' }}">
-            {{ result.telugu_status }}
-          </p>
-          {% if result.telugu_why %}
-          <p class="review-why">Why: {{ result.telugu_why }}</p>
-          {% endif %}
-          <pre>{{ result.telugu_html }}</pre>
-          <p class="coverage">{{ result.telugu_coverage }}</p>
-        </section>
-      </div>
-      <details>
-        <summary>Care plan JSON</summary>
-        <pre>{{ result.plan_json }}</pre>
-      </details>
-      <details>
-        <summary>Source summary</summary>
-        <pre>{{ result.source_text }}</pre>
-      </details>
+  <section class="verdict {{ 'ok' if result.verified else ('bad' if result.verdict == 'FLAGGED' else 'warn') }}">
+    <div class="badge">{{ result.verdict }}</div>
+    <p class="headline">{{ result.headline }}</p>
+    {% if result.backend %}<p class="meta">Model: {{ result.backend }}</p>{% endif %}
+    {% if result.reasons %}
+    <ul class="reasons">
+      {% for reason in result.reasons %}<li>{{ reason }}</li>{% endfor %}
+    </ul>
     {% endif %}
+  </section>
+
+  {% if result.panels %}
+  <div class="panels">
+    {% for panel in result.panels %}
+    <section class="panel">
+      <h2>
+        <span>{{ panel.title }}</span>
+        <span class="chip {{ 'ok' if panel.verified else 'bad' }}">
+          {{ 'VERIFIED' if panel.verified else 'FLAGGED' }}
+        </span>
+      </h2>
+      <pre class="render {{ 'te' if panel.lang == 'te' else '' }}" lang="{{ panel.lang }}">{{ panel.body_html|safe }}</pre>
+      <p class="coverage">{{ panel.coverage }}</p>
+      {% if not panel.verified %}
+      <p class="why"><strong>Why:</strong> {{ panel.status }}</p>
+      {% endif %}
+      {% if panel.unused_segments %}
+      <details>
+        <summary>{{ panel.unused_segments|length }} source segments not used in this output</summary>
+        <ul>
+          {% for segment in panel.unused_segments %}<li>{{ segment }}</li>{% endfor %}
+        </ul>
+      </details>
+      {% endif %}
+    </section>
+    {% endfor %}
+  </div>
+  {% endif %}
+
+  {% if result.plan_json %}
+  <details class="card">
+    <summary>Structured care plan (JSON)</summary>
+    <pre>{{ result.plan_json }}</pre>
+  </details>
+  {% endif %}
+
+  {% if result.raw_model_output %}
+  <details class="card">
+    <summary>Raw model output</summary>
+    <pre>{{ result.raw_model_output }}</pre>
+  </details>
+  {% endif %}
+
+  <details class="card">
+    <summary>Source summary</summary>
+    <pre>{{ source_text }}</pre>
+  </details>
+  {% else %}
+  <form class="card" id="run-form" method="post" action="/run" enctype="multipart/form-data">
+    <label class="field" for="summary">Discharge summary</label>
+    <textarea id="summary" name="summary" placeholder="Paste the discharge summary text here.">{{ source_text }}</textarea>
+    <div class="row">
+      <div>
+        <label class="field" for="upload">Or upload a .txt file</label>
+        <input id="upload" type="file" name="upload" accept=".txt,text/plain">
+      </div>
+      <div>
+        <label class="hint">
+          <input type="checkbox" name="translate" value="1" {% if translate %}checked{% endif %}>
+          Translate free text to Telugu (slower, more model calls)
+        </label>
+      </div>
+    </div>
+    <div class="row">
+      <button id="go" type="submit">Build the care plan</button>
+      <span class="hint">A run usually takes 30 to 90 seconds on a hosted model.</span>
+    </div>
+  </form>
   {% endif %}
 </main>
+
+<div id="working" hidden>
+  <div class="working-card">
+    <div class="spinner"></div>
+    <p class="working-title">Building the care plan</p>
+    <p class="working-note">
+      Extracting the plan, translating, rendering both languages and checking
+      every number. <span id="elapsed">0s</span>
+    </p>
+  </div>
+</div>
+
 <script>
-  document.getElementById("summary-form").addEventListener("submit", function () {
-    const button = document.getElementById("submit-button");
-    button.disabled = true;
-    button.textContent = "Working…";
-    document.getElementById("loading").style.display = "inline";
-  });
+  (function () {
+    var form = document.getElementById("run-form");
+    var overlay = document.getElementById("working");
+    var clock = document.getElementById("elapsed");
+    var button = document.getElementById("go");
+    if (!form || !overlay) return;
+    form.addEventListener("submit", function () {
+      overlay.hidden = false;
+      if (button) button.disabled = true;
+      var started = Date.now();
+      setInterval(function () {
+        if (clock) clock.textContent = Math.round((Date.now() - started) / 1000) + "s";
+      }, 500);
+    });
+    window.addEventListener("pageshow", function () {
+      overlay.hidden = true;
+      if (button) button.disabled = false;
+    });
+  })();
 </script>
 </body>
 </html>

@@ -21,6 +21,9 @@ def render_english(
     if plan.medications:
         sections = ["Your medicines"]
         for medication in plan.medications:
+            medication_label = medication.name
+            if medication.plain_language_purpose:
+                medication_label += f" ({medication.plain_language_purpose})"
             details = [medication.dose] if medication.dose else []
             if medication.route:
                 details.append(medication.route)
@@ -45,10 +48,10 @@ def render_english(
             duration = f" {duration_text}" if duration_text else ""
             if details or food or duration:
                 sections.append(
-                    f"- {medication.name}: Take {' '.join(details)}{food}{duration}."
+                    f"- {medication_label}: Take {' '.join(details)}{food}{duration}."
                 )
             else:
-                sections.append(f"- {medication.name}.")
+                sections.append(f"- {medication_label}.")
     else:
         sections = []
 

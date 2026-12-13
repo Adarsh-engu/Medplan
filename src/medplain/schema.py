@@ -36,6 +36,7 @@ class Medication(SourceQuotedModel):
     duration_text: str | None = None
     route: str | None = None
     with_food: bool | None = None
+    plain_language_purpose: str | None = None
 
 
 class WarningItem(SourceQuotedModel):
@@ -50,6 +51,7 @@ class FollowUp(SourceQuotedModel):
 
     instruction: str = Field(min_length=1)
     when: str | None = Field(default=None, min_length=1)
+    bring: list[str] = Field(default_factory=list)
 
 
 class CarePlan(BaseModel):
@@ -65,3 +67,7 @@ class CarePlan(BaseModel):
     instructions: list[QuotedText] = Field(default_factory=list)
     condition_on_discharge: list[QuotedText] = Field(default_factory=list)
     diet: list[QuotedText] = Field(default_factory=list)
+    stop_medicines: list[QuotedText] = Field(default_factory=list)
+    wound_care: list[QuotedText] = Field(default_factory=list)
+    other_advice: list[QuotedText] = Field(default_factory=list)
+    continue_previous_medications: bool = False
