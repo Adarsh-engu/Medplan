@@ -1049,7 +1049,7 @@ def _parse_medication_frequency(segment_text: str) -> str | None:
         base_frequency = "every four to six hours"
     if base_frequency is None and re.search(r"\bone\s+to\s+two\b", segment_text, re.I):
         base_frequency = "one to two"
-    is_as_needed = bool(re.search(r"\b(?:p\.?\s*r\.?\s*n\.?|as needed)\b", segment_text, re.I))
+    is_as_needed = bool(re.search(r"\b(?:p\.?\s*r\.?\s*n\.?|sos|as needed)\b", segment_text, re.I))
     if base_frequency is None and is_as_needed:
         return "as needed"
     if base_frequency is None:

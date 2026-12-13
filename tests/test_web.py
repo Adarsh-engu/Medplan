@@ -62,13 +62,17 @@ def test_index_renders_the_form():
 
 
 def test_run_renders_english_and_telugu(monkeypatch):
-    monkeypatch.setattr(web, "run_pipeline", lambda source_text, translate: _result())
+    result = _result()
+    result.fridge_sheet_data_uri = "data:application/pdf;base64,JVBERi0xLjQ="
+    monkeypatch.setattr(web, "run_pipeline", lambda source_text, translate: result)
     response = _post(TestClient(app))
     assert response.status_code == 200
     assert "VERIFIED" in response.text
     assert "Metformin: Take 500 mg twice daily." in response.text
     assert "మీ మందులు" in response.text
     assert COVERAGE in response.text
+    assert 'download="medplain-fridge-sheet.pdf"' in response.text
+    assert "Download the one-page fridge sheet (PDF)" in response.text
 
 
 def test_clinical_history_disclosure_remains_expandable(monkeypatch):

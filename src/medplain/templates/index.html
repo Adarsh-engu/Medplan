@@ -259,6 +259,13 @@
     <pre>{{ result.plan_json }}</pre>
   </details>
   {% endif %}
+  {% if result.fridge_sheet_data_uri %}
+  <p class="card">
+    <a class="new" href="{{ result.fridge_sheet_data_uri }}" download="medplain-fridge-sheet.pdf">
+      Download the one-page fridge sheet (PDF)
+    </a>
+  </p>
+  {% endif %}
 
   {% if result.raw_model_output %}
   <details class="card">

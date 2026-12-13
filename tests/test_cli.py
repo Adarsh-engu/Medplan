@@ -110,12 +110,27 @@ def test_run_prints_selected_model_and_includes_it_in_plan_json(
         lambda received_plan, *, client: translations,
     )
 
-    assert cli.main(["run", str(summary), "--lang", "te"]) == 0
+    fridge_path = tmp_path / "out" / "fridge.pdf"
+    monkeypatch.setattr(
+        cli,
+        "build_fridge_sheet_pdf",
+        lambda received_plan, received_source, summary_id: (
+            b"%PDF-1.4"
+            if received_plan is plan and received_source == source_text and summary_id == "summary"
+            else b""
+        ),
+    )
+
+    assert cli.main(["run", str(summary), "--lang", "te", "--fridge", str(fridge_path)]) == 0
     output = capsys.readouterr().out
+    assert fridge_path.read_bytes() == b"%PDF-1.4"
+    assert f"Fridge sheet: {fridge_path}" in output
     assert "model: gemini 3.5-flash key 2" in output
-    json_text = output.split("JSON plan\n", maxsplit=1)[1].split("\n\nEnglish render", maxsplit=1)[
-        0
-    ]
+    json_text = (
+        output.split("JSON plan\n", maxsplit=1)[1]
+        .split("\nFridge sheet:", maxsplit=1)[0]
+        .split("\n\nEnglish render", maxsplit=1)[0]
+    )
     assert json.loads(json_text)["model"] == "gemini 3.5-flash key 2"
     assert "Translation model calls: 4; cache hits: 7" in output
 

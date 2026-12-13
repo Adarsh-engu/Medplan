@@ -8,6 +8,7 @@ from pathlib import Path
 from dotenv import load_dotenv
 
 from medplain.check import FaithfulnessReport, check_faithfulness
+from medplain.fridge_sheet import build_fridge_sheet_pdf
 from medplain.model import ModelUnavailableError, create_model_client
 from medplain.planner import NeedsReview, extract_care_plan
 from medplain.render_english import render_english
@@ -51,6 +52,7 @@ def main(argv: list[str] | None = None) -> int:
     run_command.add_argument("--lang", choices=["en", "te"], default="en")
     run_command.add_argument("--translate", action="store_true")
     run_command.add_argument("--debug", action="store_true")
+    run_command.add_argument("--fridge", type=Path, help="write a print-ready fridge-sheet PDF")
     submit_command = commands.add_parser(
         "submit",
         help="export or check organiser JSONL predictions",
@@ -130,6 +132,14 @@ def main(argv: list[str] | None = None) -> int:
     plan_data = result.model_dump()
     plan_data["model"] = model_label
     print(json.dumps(plan_data, ensure_ascii=False, indent=2))
+    if args.fridge is not None:
+        try:
+            args.fridge.parent.mkdir(parents=True, exist_ok=True)
+            args.fridge.write_bytes(build_fridge_sheet_pdf(result, source_text, args.summary.stem))
+        except (OSError, RuntimeError, ValueError) as error:
+            print(f"Could not write fridge sheet: {error}", file=sys.stderr)
+            return 1
+        print(f"Fridge sheet: {args.fridge}")
     try:
         translations = translate_plan_items(result, client=client) if args.lang == "te" else None
     except ModelUnavailableError as error:

@@ -863,6 +863,16 @@ def test_one_week_medication_duration_is_seven_days() -> None:
         assert parsed.duration_days == 7
 
 
+def test_sos_frequency_is_parsed_as_needed() -> None:
+    parsed = parse_medication_segment(
+        number_segments("Tab. Paracetamol 650 mg PO SOS for fever")[0],
+        in_medication_section=True,
+    )
+
+    assert parsed is not None
+    assert parsed.frequency == "as needed"
+
+
 def test_combination_medication_keeps_parenthetical_name_and_tablet_count_dose() -> None:
     summary = (
         "DISCHARGE MEDICATIONS:\n"

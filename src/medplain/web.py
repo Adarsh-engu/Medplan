@@ -11,6 +11,7 @@ the page and the command line cannot drift apart.
 
 from __future__ import annotations
 
+import base64
 import html
 import re
 from dataclasses import dataclass, field
@@ -26,6 +27,7 @@ from starlette.datastructures import UploadFile
 from starlette.requests import Request
 
 from medplain.check import FaithfulnessReport, check_faithfulness
+from medplain.fridge_sheet import build_fridge_sheet_pdf, summary_id_from_text
 from medplain.model import create_model_client
 from medplain.planner import NeedsReview, extract_care_plan
 from medplain.render_english import render_english
@@ -68,6 +70,7 @@ class RunResult:
     plan_json: str = ""
     raw_model_output: str = ""
     backend: str = ""
+    fridge_sheet_data_uri: str = ""
 
 
 def _needle_pattern(needle: str) -> str:
@@ -159,6 +162,12 @@ def run_pipeline(source_text: str, translate: bool = True) -> RunResult:
             backend=backend,
         )
 
+    fridge_pdf = build_fridge_sheet_pdf(
+        result,
+        source_text,
+        summary_id_from_text(source_text),
+    )
+    fridge_data_uri = "data:application/pdf;base64," + base64.b64encode(fridge_pdf).decode("ascii")
     translations = translate_plan_items(result, client=client) if translate else None
     english_text = render_english(result, translations)
     english_report = check_faithfulness(result, english_text, source_text)
@@ -198,6 +207,7 @@ def run_pipeline(source_text: str, translate: bool = True) -> RunResult:
         panels=panels,
         plan_json=result.model_dump_json(indent=2),
         backend=backend,
+        fridge_sheet_data_uri=fridge_data_uri,
     )
 
 
