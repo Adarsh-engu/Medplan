@@ -192,8 +192,12 @@ def check_faithfulness(
         "instructions": bool(plan.instructions),
         "lifestyle_advice": bool(plan.lifestyle_advice),
         "diet": bool(plan.diet),
+        "warnings": bool(plan.warnings),
         "follow_ups": bool(plan.follow_ups),
         "condition_on_discharge": bool(plan.condition_on_discharge),
+        "other_advice": bool(plan.other_advice),
+        "stop_medicines": bool(plan.stop_medicines),
+        "wound_care": bool(plan.wound_care),
     }
     missing_required = []
     if not plan.medications:

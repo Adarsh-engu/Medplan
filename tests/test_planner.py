@@ -577,7 +577,7 @@ def test_labeled_followup_and_condition_segments_are_counted_as_used() -> None:
         for segment in number_segments(summary)
         if segment.id in report.used_segment_ids
     }
-    assert any("FOLLOWUP" in text for text in used_texts)
+    assert any("in 7 to 10 days" in text for text in used_texts)
     assert any("Stable." in text for text in used_texts)
 
 
@@ -797,6 +797,59 @@ def test_labelled_sections_are_stripped_and_mapped_to_plan_fields() -> None:
     assert "Daily habits\n- Diet: Regular." in rendered
     assert "Your next visit\n- Follow up in 1 week." in rendered
     assert "Condition on discharge\n- Stable." in rendered
+
+
+def test_inline_discharge_advice_subheadings_route_sections_correctly() -> None:
+    summary = (Path(__file__).parent / "fixtures" / "adv_on_discharge_inline.txt").read_text(
+        encoding="utf-8"
+    )
+
+    result = extract_care_plan(summary, client=mock_client(""))
+
+    assert isinstance(result, CarePlan)
+    assert [(item.instruction, item.when) for item in result.follow_ups] == [
+        ("Attend clinic on 12/01/2026.", "2026-01-12"),
+        ("Return to the clinic on 26-01-2026.", "2026-01-26"),
+    ]
+    assert [item.text for item in result.warnings] == [
+        "Report chest pain.",
+        "Report difficulty breathing.",
+    ]
+    assert [item.text for item in result.diet] == [
+        "Follow a low-sugar diet.",
+        "Low-salt meals.",
+    ]
+    assert [item.text for item in result.stop_medicines] == ["Aspirin 75 mg"]
+    assert [item.text for item in result.instructions] == ["Walk as tolerated."]
+    assert [item.text for item in result.other_advice] == ["Bring your medication list."]
+
+
+def test_follow_up_dates_are_normalized_day_first_for_each_separator() -> None:
+    for source_date, expected_date in (
+        ("12/01/2026", "2026-01-12"),
+        ("12-01-2026", "2026-01-12"),
+        ("12.01.2026", "2026-01-12"),
+    ):
+        summary = (
+            "DIAGNOSIS:\nMinor sprain.\n"
+            "DISCHARGE MEDICATIONS:\nTab Metformin 500 mg daily.\n"
+            f"FOLLOW-UP:\nReview at the clinic on {source_date}."
+        )
+
+        result = extract_care_plan(summary, client=mock_client(""))
+
+        assert isinstance(result, CarePlan)
+        assert [item.when for item in result.follow_ups] == [expected_date]
+
+
+def test_standalone_stop_medication_line_is_not_extracted_as_active_medication() -> None:
+    summary = "DISCHARGE DIAGNOSIS:\nMinor sprain.\nADV ON DISCHARGE -\n• Stop Tab. Aspirin 75 mg."
+
+    result = extract_care_plan(summary, client=mock_client(""))
+
+    assert isinstance(result, CarePlan)
+    assert [item.text for item in result.stop_medicines] == ["Aspirin 75 mg"]
+    assert all(item.name != "Aspirin" for item in result.medications)
 
 
 def test_one_week_medication_duration_is_seven_days() -> None:

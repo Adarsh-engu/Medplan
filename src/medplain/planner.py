@@ -5,6 +5,7 @@ import os
 import re
 from collections.abc import Mapping
 from dataclasses import dataclass, replace
+from datetime import date
 from typing import Any, Callable
 
 from openai import OpenAI
@@ -41,6 +42,14 @@ _FOLLOW_UP_WHEN = re.compile(
     r"\b(in\s+\d+(?:\s+to\s+\d+)?\s+(?:weeks?|days?)|next week|tomorrow)\b",
     re.IGNORECASE,
 )
+_FOLLOW_UP_DATE = re.compile(
+    r"(?<!\d)(?P<day>\d{1,2})[./-](?P<month>\d{1,2})[./-](?P<year>\d{4})(?!\d)"
+)
+_DOCTOR_SIGNATURE = re.compile(
+    r"^\s*(?:Dr\.?(?:\s|$)|Doctor\b|Consultant\b|Signature\b)",
+    re.IGNORECASE,
+)
+_DASH_HEADING = re.compile(r"^\s*[A-Za-z][A-Za-z0-9 &/()'-]{1,60}\s*[-–—]\s*$")
 
 
 @dataclass(frozen=True)
@@ -215,15 +224,36 @@ def _missing_text(value: str | None) -> str | None:
 
 _LABELLED_SECTION_PATTERNS = {
     "discharge_instructions": re.compile(r"^\s*DISCHARGE\s+INSTRUCTIONS\s*:\s*", re.I),
-    "diet": re.compile(r"^\s*DIET\s*:\s*", re.I),
-    "activity": re.compile(r"^\s*ACTIVITY\s+AND\s+LIMITATIONS\s*:\s*", re.I),
-    "follow_up": re.compile(r"^\s*FOLLOW\s*UP\s*:\s*", re.I),
+    "diet": re.compile(r"^\s*DIET\s*(?::\s*|-\s*|$)", re.I),
+    "activity": re.compile(
+        r"^\s*ACTIVITY(?:\s+AND\s+LIMITATIONS)?\s*(?::\s*|-\s*|$)",
+        re.I,
+    ),
+    "other_advice": re.compile(r"^\s*(?:OTHERS|OTHER\s+ADVICE)\s*(?::\s*|-\s*|$)", re.I),
+    "warnings": re.compile(
+        r"^\s*(?:REPORT\s+IMMEDIATELY\s+TO\s+CASUALTY(?:\s+IN\s+CASE\s+OF)?|"
+        r"WARNING\s+SIGNS?)\s*(?::\s*|-\s*|$)",
+        re.I,
+    ),
+    "follow_up": re.compile(
+        r"^\s*(?:FOLLOW[\s-]*UP|REVIEW)\s*(?::\s*|-\s*|$)",
+        re.I,
+    ),
+    "stop_medicines": re.compile(
+        r"^\s*(?:(?:MEDICINES?|MEDICATIONS?|DRUGS?)\s+TO\s+BE\s+STOPPED|"
+        r"STOPPED\s+MEDICATIONS?)\s*(?::\s*|-\s*|$)",
+        re.I,
+    ),
+    "medicines_to_continue": re.compile(
+        r"^\s*(?:MEDICINES?|MEDICATIONS?|DRUGS?)\s+TO\s+CONTINUE\s*(?::\s*|-\s*|$)",
+        re.I,
+    ),
     "condition": re.compile(r"^\s*CONDITION\s+ON\s+DISCHARGE\s*:\s*", re.I),
     "wound_care": re.compile(
         r"^\s*(?:WOUND(?:\s+CARE(?:\s+INSTRUCTIONS)?)?|"
         r"DRESSING(?:\s+CARE|\s+INSTRUCTIONS)?|"
         r"SUTURE(?:\s+CARE|\s+INSTRUCTIONS)?|"
-        r"STITCH(?:\s+CARE|\s+INSTRUCTIONS)?)\s*(?::\s*|$)",
+        r"STITCH(?:\s+CARE|\s+INSTRUCTIONS)?)\s*(?::\s*|-\s*|$)",
         re.I,
     ),
 }
@@ -263,6 +293,11 @@ _PAIN_ADVICE_CUE = re.compile(
 )
 _DIAGNOSIS_CONSULTATION_CONTEXT = re.compile(
     r"\b(?:diagnos(?:is|es)|consult(?:ation|s)|comorbidit(?:y|ies))\b",
+    re.I,
+)
+_CLINICAL_HISTORY_HEADING = re.compile(
+    r"\b(?:admission|diagnosis|history|hospital\s+course|operative|presenting\s+complaints?|"
+    r"procedure|investigation|consultation)\b",
     re.I,
 )
 _CONDITION_PATTERNS = (
@@ -330,11 +365,91 @@ _SECTION_LABEL_WORDS = (
 _SECTION_LABEL_TO_CATEGORY = {
     "discharge_instructions": "instructions",
     "activity": "instructions",
+    "medicines_to_continue": "instructions",
     "diet": "diet",
+    "other_advice": "other_advice",
+    "warnings": "warnings",
     "follow_up": "follow_ups",
+    "stop_medicines": "stop_medicines",
     "condition": "condition_on_discharge",
     "wound_care": "wound_care",
 }
+_INLINE_CARE_SECTION_HEADING = re.compile(
+    r"(?:^|(?<=[-:]))\s*"
+    r"(?P<label>report\s+immediately\s+to\s+casualty(?:\s+in\s+case\s+of)?|"
+    r"medications?\s+to\s+be\s+stopped|medicines?\s+to\s+be\s+stopped|"
+    r"drugs?\s+to\s+be\s+stopped|stopped\s+medications?|"
+    r"medications?\s+to\s+continue|medicines?\s+to\s+continue|"
+    r"drugs?\s+to\s+continue|other\s+advice|warning\s+signs?|"
+    r"follow[\s-]*up|review|wound\s+care|dressing|activity|others|diet)"
+    r"(?P<separator>\s*[:\-]\s*|\s*$)",
+    re.IGNORECASE,
+)
+_ADVICE_PARENT_HEADING = re.compile(
+    r"^(?:ADV(?:ICE)?\s+ON\s+DISCHARGE|ADVICE\s+AT\s+DISCHARGE)$",
+    re.IGNORECASE,
+)
+
+
+def _split_inline_care_sections(segment: Segment) -> list[Segment]:
+    matches = list(_INLINE_CARE_SECTION_HEADING.finditer(segment.text))
+    if not matches:
+        return [segment]
+
+    pieces: list[Segment] = []
+    prefix_end = matches[0].start("label")
+    prefix = segment.text[:prefix_end].strip(" \t-:–—")
+    if prefix and not _ADVICE_PARENT_HEADING.fullmatch(prefix):
+        prefix_start = segment.text.index(prefix)
+        pieces.append(
+            Segment(
+                segment.id,
+                prefix,
+                segment.start + prefix_start,
+                segment.start + prefix_start + len(prefix),
+            )
+        )
+
+    for index, match in enumerate(matches):
+        label_start = match.start("label")
+        heading_end = match.end("separator")
+        heading_text = segment.text[label_start:heading_end].strip()
+        if heading_text:
+            heading_offset_end = label_start + len(heading_text)
+            pieces.append(
+                Segment(
+                    segment.id,
+                    heading_text,
+                    segment.start + label_start,
+                    segment.start + heading_offset_end,
+                )
+            )
+
+        body_start = match.end("separator")
+        body_end = (
+            matches[index + 1].start("label") if index + 1 < len(matches) else len(segment.text)
+        )
+        while body_end > body_start and segment.text[body_end - 1] in " \t":
+            body_end -= 1
+        if body_end > body_start and segment.text[body_end - 1] in "-:":
+            body_end -= 1
+            while body_end > body_start and segment.text[body_end - 1] in " \t":
+                body_end -= 1
+
+        body_text = segment.text[body_start:body_end]
+        left_trim = len(body_text) - len(body_text.lstrip(" \t"))
+        body_text = body_text.strip()
+        if body_text:
+            body_offset_start = body_start + left_trim
+            pieces.append(
+                Segment(
+                    segment.id,
+                    body_text,
+                    segment.start + body_offset_start,
+                    segment.start + body_offset_start + len(body_text),
+                )
+            )
+    return pieces
 
 
 def _section_body_segment(
@@ -354,6 +469,10 @@ def _is_section_label(
     segment: Segment,
     drug_reference: Mapping[str, DrugReferenceEntry] | None = None,
 ) -> bool:
+    if _STOP_MEDICATION_HEADING.match(segment.text) or any(
+        pattern.match(segment.text) for pattern in _LABELLED_SECTION_PATTERNS.values()
+    ):
+        return True
     match = re.match(
         r"^\s*(?P<label>[A-Za-z][A-Za-z0-9 &/()'-]{1,60})\s*:\s*\S",
         segment.text,
@@ -378,6 +497,23 @@ def _is_section_label(
     return not has_medication_evidence
 
 
+def _is_stopped_medication_line(
+    segment: Segment,
+    drug_reference: Mapping[str, DrugReferenceEntry] | None = None,
+) -> bool:
+    text = _LIST_ITEM.sub("", segment.text, count=1).lstrip()
+    action = _STOP_MEDICATION_ACTION.match(text)
+    if action is None:
+        return False
+    text = text[action.end() :]
+    name = _parse_medication_name(text)
+    return (
+        _has_dosage_form(text)
+        or _MEDICATION_DOSE.search(text) is not None
+        or _drug_reference_match(name, drug_reference or {}) is not None
+    )
+
+
 def _discharge_medication_segments(
     segments: list[Segment],
     drug_reference: Mapping[str, DrugReferenceEntry] | None = None,
@@ -398,6 +534,9 @@ def _discharge_medication_segments(
                 selected.append(body)
             continue
 
+        if in_medication_section and _is_stopped_medication_line(segment, drug_reference):
+            in_medication_section = False
+            continue
         if in_medication_section and _is_section_label(segment, drug_reference):
             in_medication_section = False
             continue
@@ -428,6 +567,11 @@ def _labelled_section_bodies(
         active_segments = []
 
     for segment in segments:
+        if _DOCTOR_SIGNATURE.match(segment.text):
+            finish_section()
+            continue
+        if active_section == "follow_up" and SAFETY_CUE.search(segment.text):
+            finish_section()
         match = next(
             (
                 (label, pattern.match(segment.text))
@@ -450,7 +594,7 @@ def _labelled_section_bodies(
                 active_segments.append(body)
             continue
 
-        if _ANY_LABEL_PREFIX.match(segment.text):
+        if _ANY_LABEL_PREFIX.match(segment.text) or _is_heading(segment):
             finish_section()
             continue
         if active_section is not None:
@@ -556,6 +700,8 @@ def _stopped_medicine_extractions(
             active = False
             continue
         if active:
+            add_segment(segment)
+        elif _is_stopped_medication_line(segment):
             add_segment(segment)
     return items
 
@@ -1090,17 +1236,62 @@ def _is_heading(segment: Segment) -> bool:
         stripped.endswith(":")
         or (stripped.isupper() and any(character.isalpha() for character in stripped))
         or _WOUND_CARE_STANDALONE.fullmatch(stripped) is not None
+        or _INLINE_CARE_SECTION_HEADING.fullmatch(stripped) is not None
+        or _STOP_MEDICATION_HEADING.match(stripped) is not None
+        or _DOCTOR_SIGNATURE.match(stripped) is not None
+        or _DASH_HEADING.fullmatch(stripped) is not None
     )
 
 
 def _parse_follow_up_when(segment_text: str) -> str | None:
+    dates = _follow_up_when_values(segment_text)
+    return dates[0] if dates else None
+
+
+def _follow_up_when_values(segment_text: str) -> list[str]:
+    values = []
+    for match in _FOLLOW_UP_DATE.finditer(segment_text):
+        try:
+            value = date(
+                int(match.group("year")),
+                int(match.group("month")),
+                int(match.group("day")),
+            ).isoformat()
+        except ValueError:
+            continue
+        if value not in values:
+            values.append(value)
+    if values:
+        return values
+
     match = _FOLLOW_UP_WHEN.search(_normalize_whitespace(segment_text))
-    if not match:
-        return None
+    if match is None:
+        return []
     phrase = match.group(1).casefold()
-    if phrase == "tomorrow" or phrase == "next week":
-        return phrase
-    return re.sub(r"\s+", " ", phrase)
+    if phrase in {"tomorrow", "next week"}:
+        return [phrase]
+    return [re.sub(r"\s+", " ", phrase)]
+
+
+def _group_follow_up_segments(
+    segments: tuple[Segment, ...],
+) -> list[tuple[list[Segment], str | None]]:
+    groups: list[tuple[list[Segment], str | None]] = []
+    for segment in segments:
+        when_values = _follow_up_when_values(segment.text)
+        if when_values:
+            if groups and groups[-1][1] is None:
+                groups[-1][0].append(segment)
+                groups[-1] = (groups[-1][0], when_values[0])
+                for when in when_values[1:]:
+                    groups.append(([segment], when))
+            else:
+                groups.extend(([segment], when) for when in when_values)
+        elif groups:
+            groups[-1][0].append(segment)
+        else:
+            groups.append(([segment], None))
+    return groups
 
 
 def _split_run_on_medication(segment: Segment) -> list[Segment]:
@@ -1189,17 +1380,27 @@ def number_segments(source_text: str) -> list[Segment]:
             stripped.endswith(":")
             or (stripped.isupper() and any(character.isalpha() for character in stripped))
             or _WOUND_CARE_STANDALONE.fullmatch(stripped) is not None
+            or _INLINE_CARE_SECTION_HEADING.fullmatch(stripped) is not None
+            or _STOP_MEDICATION_HEADING.match(stripped) is not None
+            or _DOCTOR_SIGNATURE.match(stripped) is not None
+            or _DASH_HEADING.fullmatch(stripped) is not None
         )
         is_list_item = bool(_LIST_ITEM.match(content))
         is_table_line = stripped.startswith("|") or _TABLE_BORDER.match(content) is not None
         if not stripped:
             flush_block()
-        elif is_heading or is_list_item or is_table_line or _INLINE_LABEL.match(content):
+        elif (
+            is_heading
+            or is_list_item
+            or is_table_line
+            or _INLINE_LABEL.match(content)
+            or _DOCTOR_SIGNATURE.match(stripped)
+        ):
             flush_block()
             block_start = offset
             block_end = offset + len(content)
-            block_is_heading = is_heading
-            if is_heading:
+            block_is_heading = is_heading or _DOCTOR_SIGNATURE.match(stripped) is not None
+            if block_is_heading:
                 flush_block()
             elif is_table_line:
                 flush_block()
@@ -1211,7 +1412,12 @@ def number_segments(source_text: str) -> list[Segment]:
         offset += len(line)
     flush_block()
 
-    chunks = [chunk for segment in segments for chunk in _split_run_on_medication(segment)]
+    chunks = [
+        section
+        for segment in segments
+        for chunk in _split_run_on_medication(segment)
+        for section in _split_inline_care_sections(chunk)
+    ]
     return [
         Segment(f"S{index}", segment.text, segment.start, segment.end)
         for index, segment in enumerate(chunks, start=1)
@@ -1460,6 +1666,9 @@ def _add_deterministic_items(
         if _is_heading(segment):
             latest_heading = segment.text.casefold()
             continue
+        if _is_stopped_medication_line(segment):
+            used_ids.add(segment.id)
+            continue
         pain_advice = _PAIN_ADVICE_CUE.search(segment.text) or _PAIN_ADVICE_CUE.search(
             latest_heading
         )
@@ -1473,6 +1682,7 @@ def _add_deterministic_items(
             other_advice_ids.add(segment.id)
         if (
             SAFETY_CUE.search(segment.text)
+            and not _CLINICAL_HISTORY_HEADING.search(latest_heading)
             and segment.id not in actionable_ids
             and segment.id not in used_ids
         ):
@@ -1512,17 +1722,18 @@ def _add_deterministic_items(
             )
             used_ids.add(segment.id)
         elif "follow" in latest_heading:
-            follow_ups.append(
-                _FollowUpExtraction.model_validate(
-                    {
-                        "source_ids": [segment.id],
-                        "instruction": segment.text,
-                        "when": _parse_follow_up_when(segment.text),
-                        "bring": _bring_items(segment.text),
-                    },
-                    context=context,
+            for when in _follow_up_when_values(segment.text) or [None]:
+                follow_ups.append(
+                    _FollowUpExtraction.model_validate(
+                        {
+                            "source_ids": [segment.id],
+                            "instruction": _bullet_text(segment.text),
+                            "when": when,
+                            "bring": _bring_items(segment.text),
+                        },
+                        context=context,
+                    )
                 )
-            )
             used_ids.add(segment.id)
 
     return extraction.model_copy(
@@ -1702,33 +1913,90 @@ def extract_care_plan(
     section_extractions: dict[str, list[Any]] = {
         "instructions": [],
         "diet": [],
+        "warnings": [],
         "follow_ups": [],
         "condition_on_discharge": [],
         "wound_care": [],
         "other_advice": [],
     }
     for section in _labelled_section_bodies(segments):
-        body_groups = [section.segments]
-        section_quote = source_text[section.segments[0].start : section.segments[-1].end]
-        if len(section_quote) > 300:
-            body_groups = [(body_segment,) for body_segment in section.segments]
+        if section.category == "stop_medicines":
+            continue
+        if section.category == "warnings":
+            for body_segment in section.segments:
+                quote = source_text[body_segment.start : body_segment.end]
+                section_extractions["warnings"].append(
+                    _WarningExtraction.model_validate(
+                        {
+                            "source_ids": [body_segment.id],
+                            "quote_override": quote,
+                            "text": _bullet_text(body_segment.text),
+                        },
+                        context={"segments": segments_by_id},
+                    )
+                )
+            continue
+        if section.category == "follow_ups":
+            for body_group, when in _group_follow_up_segments(section.segments):
+                group_start = body_group[0].start
+                group_end = body_group[-1].end
+                if group_end - group_start > 300:
+                    body_groups = [
+                        ([body_segment], _parse_follow_up_when(body_segment.text))
+                        for body_segment in body_group
+                    ]
+                else:
+                    body_groups = [(body_group, when)]
+                for source_group, group_when in body_groups:
+                    source_start = source_group[0].start
+                    source_end = source_group[-1].end
+                    quote = source_text[source_start:source_end]
+                    if len(quote) > 300:
+                        date_match = _FOLLOW_UP_DATE.search(quote)
+                        anchor_start = date_match.start() if date_match else 0
+                        window_start = max(0, anchor_start - 150)
+                        window_start = min(window_start, len(quote) - 300)
+                        quote = source_text[
+                            source_start + window_start : source_start + window_start + 300
+                        ]
+                    instruction = " ".join(
+                        _bullet_text(body_segment.text) for body_segment in source_group
+                    )
+                    section_extractions["follow_ups"].append(
+                        _FollowUpExtraction.model_validate(
+                            {
+                                "source_ids": list(
+                                    dict.fromkeys(body_segment.id for body_segment in source_group)
+                                ),
+                                "quote_override": quote,
+                                "instruction": instruction,
+                                "when": group_when,
+                                "bring": _bring_items(instruction),
+                            },
+                            context={"segments": segments_by_id},
+                        )
+                    )
+            continue
         if section.category == "wound_care":
             for body_segment in section.segments:
-                original_segment = segments_by_id[body_segment.id]
-                if not _LIST_ITEM.match(original_segment.text):
-                    continue
                 quote = source_text[body_segment.start : body_segment.end]
                 section_extractions["wound_care"].append(
                     _QuotedTextExtraction.model_validate(
                         {
                             "source_ids": [body_segment.id],
                             "quote_override": quote,
-                            "text": body_segment.text,
+                            "text": _bullet_text(body_segment.text),
                         },
                         context={"segments": segments_by_id},
                     )
                 )
             continue
+        if section.category == "instructions" and any(
+            _RESUME_HOME_MEDICINES.search(body_segment.text) for body_segment in section.segments
+        ):
+            body_groups = [section.segments]
+        else:
+            body_groups = [(body_segment,) for body_segment in section.segments]
         for body_group in body_groups:
             source_ids = [body_segment.id for body_segment in body_group]
             quote = source_text[body_group[0].start : body_group[-1].end]
@@ -1820,7 +2088,7 @@ def extract_care_plan(
         {
             "diagnosis_summary": diagnosis.model_dump(),
             "medications": [medication.model_dump() for medication in medication_items],
-            "warnings": [],
+            "warnings": [item.model_dump() for item in section_extractions["warnings"]],
             "follow_ups": [item.model_dump() for item in section_extractions["follow_ups"]],
             "lifestyle_advice": [],
             "instructions": [item.model_dump() for item in section_extractions["instructions"]],

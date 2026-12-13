@@ -62,6 +62,11 @@ def main(argv: list[str] | None = None) -> int:
     submit_command.add_argument("--resume", action="store_true")
     submit_command.add_argument("--limit", type=_positive_int)
     submit_command.add_argument("--sleep", type=_nonnegative_float, default=0.0)
+    submit_command.add_argument(
+        "--strict",
+        action="store_true",
+        help="run the full organiser format check after export",
+    )
     args = parser.parse_args(argv)
     if args.command == "submit":
         if args.check:
@@ -87,6 +92,7 @@ def main(argv: list[str] | None = None) -> int:
             resume=args.resume,
             limit=args.limit,
             sleep_seconds=args.sleep,
+            strict=args.strict,
         )
 
     if args.translate and args.lang != "te":

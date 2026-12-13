@@ -4,6 +4,7 @@ from types import SimpleNamespace
 from unittest.mock import MagicMock
 
 import httpx
+import pytest
 from openai import APIStatusError
 
 from medplain import model, submit
@@ -57,8 +58,8 @@ def plan_for(summary: str) -> CarePlan:
     )
 
 
-def test_prediction_mapping_includes_organiser_fields_and_readability() -> None:
-    source = (
+def mapping_summary() -> str:
+    return (
         "Type 2 diabetes.\n"
         "DISCHARGE MEDICATIONS:\n"
         "Tab Metformin 500 mg twice daily with food for one week.\n"
@@ -73,6 +74,10 @@ def test_prediction_mapping_includes_organiser_fields_and_readability() -> None:
         "Keep dressing dry.\n"
         "Keep a daily record."
     )
+
+
+def test_prediction_mapping_includes_organiser_fields_and_readability() -> None:
+    source = mapping_summary()
 
     prediction = submit._prediction_object(
         "H2S-001",
@@ -114,6 +119,56 @@ def test_prediction_mapping_includes_organiser_fields_and_readability() -> None:
     assert isinstance(prediction["readability"]["score"], float)
 
 
+def test_prediction_mapping_drops_follow_ups_without_real_dates() -> None:
+    source = mapping_summary()
+    plan = plan_for(source)
+    follow_up = plan.follow_ups[0].model_copy(
+        update={
+            "instruction": "Review with Dr. Y after 2 weeks.",
+            "when": "after 2 weeks",
+        }
+    )
+    invalid_follow_up = follow_up.model_copy(
+        update={
+            "instruction": "Review with Dr. Y on 2026-02-30.",
+            "when": "2026-02-30",
+        }
+    )
+    plan = plan.model_copy(update={"follow_ups": [follow_up, invalid_follow_up]})
+
+    prediction = submit._prediction_object("H2S-001", source, plan, "", "")
+
+    assert prediction["care_plan"]["follow_ups"] == []
+
+
+def test_prediction_mapping_anchors_relative_follow_up_to_discharge_date() -> None:
+    source = mapping_summary().replace("Type 2 diabetes.", "DOD - 01/02/2026.\nType 2 diabetes.")
+    plan = plan_for(source)
+    follow_up = plan.follow_ups[0].model_copy(
+        update={
+            "instruction": "Review with Dr. Y after 2 weeks.",
+            "when": "after 2 weeks",
+        }
+    )
+    plan = plan.model_copy(update={"follow_ups": [follow_up]})
+
+    prediction = submit._prediction_object("H2S-001", source, plan, "", "")
+
+    assert prediction["care_plan"]["follow_ups"][0]["date"] == "2026-02-15"
+
+
+@pytest.mark.parametrize(
+    ("source_date", "expected"),
+    [
+        ("20-02-2026", "2026-02-20"),
+        ("05/06/2026", "2026-06-05"),
+        ("07.07.2026", "2026-07-07"),
+    ],
+)
+def test_date_parser_handles_organiser_date_formats(source_date: str, expected: str) -> None:
+    assert submit._date_as_iso(source_date) == expected
+
+
 def test_default_test_output_path() -> None:
     assert submit.default_output_path("test") == Path("submission") / "H2_predictions.jsonl"
 
@@ -151,6 +206,124 @@ def test_checker_enforces_required_keys_lengths_and_expected_ids(
     assert not any("how_to_take_plain exceeds" in error for error in errors)
 
 
+def test_checker_requires_exact_top_level_and_care_plan_keys() -> None:
+    for key in submit._TOP_LEVEL_KEYS:
+        prediction = submit._minimal_prediction("H2S-001")
+        prediction.pop(key)
+        assert any(
+            f"missing required key '{key}'" in error
+            for error in submit._prediction_errors(prediction)
+        )
+
+    for key in submit._CARE_PLAN_KEYS:
+        prediction = submit._minimal_prediction("H2S-001")
+        prediction["care_plan"].pop(key)
+        assert any(
+            f"missing required key '{key}'" in error
+            for error in submit._prediction_errors(prediction)
+        )
+
+    for key in submit._CARE_PLAN_KEYS:
+        prediction = submit._minimal_prediction("H2S-001")
+        prediction["care_plan"][key] = None
+        assert any(
+            f"care_plan.{key} must be an array" in error
+            for error in submit._prediction_errors(prediction)
+        )
+
+    prediction = submit._minimal_prediction("H2S-001")
+    for key in ("wound_care", "other_advice", "continue_previous_medications"):
+        prediction["care_plan"].pop(key)
+    assert submit._prediction_errors(prediction) == []
+
+
+def test_checker_requires_all_medicine_fields_and_allows_nulls() -> None:
+    prediction = submit._minimal_prediction("H2S-001")
+    prediction["care_plan"]["medicines"] = [{key: None for key in submit._MEDICINE_KEYS}]
+    assert submit._prediction_errors(prediction) == []
+
+    for key in submit._MEDICINE_KEYS:
+        invalid = submit._minimal_prediction("H2S-001")
+        invalid["care_plan"]["medicines"] = [{field: None for field in submit._MEDICINE_KEYS}]
+        invalid["care_plan"]["medicines"][0].pop(key)
+        assert any(
+            f"care_plan.medicines[0] is missing required key '{key}'" in error
+            for error in submit._prediction_errors(invalid)
+        )
+
+
+def test_checker_requires_follow_up_and_translation_fields() -> None:
+    for key in submit._FOLLOW_UP_KEYS:
+        prediction = submit._minimal_prediction("H2S-001")
+        prediction["care_plan"]["follow_ups"] = [
+            {"date": "2026-02-20", "with_whom": None, "purpose": None}
+        ]
+        prediction["care_plan"]["follow_ups"][0].pop(key)
+        assert any(
+            f"care_plan.follow_ups[0] is missing required key '{key}'" in error
+            for error in submit._prediction_errors(prediction)
+        )
+
+    for key in ("language_code", "text"):
+        prediction = submit._minimal_prediction("H2S-001")
+        prediction["translation"].pop(key)
+        assert any(
+            f"translation is missing required key '{key}'" in error
+            for error in submit._prediction_errors(prediction)
+        )
+
+
+def test_checker_rejects_empty_and_impossible_follow_up_dates() -> None:
+    for invalid_date in ("", "20-02-2026", "2026-02-30", "2026-2-20"):
+        prediction = submit._minimal_prediction("H2S-001")
+        prediction["care_plan"]["follow_ups"] = [
+            {"date": invalid_date, "with_whom": None, "purpose": None}
+        ]
+        assert any(
+            "date must be a real date in YYYY-MM-DD format" in error
+            for error in submit._prediction_errors(prediction)
+        )
+
+
+def test_submission_file_checker_rejects_empty_follow_up_date(
+    tmp_path: Path,
+    monkeypatch,
+) -> None:
+    monkeypatch.setattr(submit, "load_summary_ids", lambda split: ["H2S-001"])
+    prediction = submit._minimal_prediction("H2S-001")
+    prediction["care_plan"]["follow_ups"] = [{"date": "", "with_whom": "", "purpose": ""}]
+    path = tmp_path / "predictions.jsonl"
+    path.write_text(json.dumps(prediction) + "\n", encoding="utf-8")
+
+    errors = submit.check_submission_file(path)
+
+    assert any("care_plan.follow_ups[0].date must be a real date" in error for error in errors)
+
+
+def test_checker_allows_nullable_follow_up_with_whom_and_purpose() -> None:
+    prediction = submit._minimal_prediction("H2S-001")
+    prediction["care_plan"]["follow_ups"] = [
+        {"date": "2026-02-20", "with_whom": None, "purpose": None}
+    ]
+    assert submit._prediction_errors(prediction) == []
+
+
+def test_checker_requires_string_list_entries_and_follow_up_types() -> None:
+    prediction = submit._minimal_prediction("H2S-001")
+    prediction["care_plan"]["stop_medicines"] = [None]
+    prediction["care_plan"]["warning_signs"] = [1]
+    prediction["care_plan"]["follow_ups"] = [
+        {"date": "2026-02-20", "with_whom": 3, "purpose": False}
+    ]
+
+    errors = submit._prediction_errors(prediction)
+
+    assert any("care_plan.stop_medicines[0] must be a string" in error for error in errors)
+    assert any("care_plan.warning_signs[0] must be a string" in error for error in errors)
+    assert any("follow_ups[0].with_whom must be a string" in error for error in errors)
+    assert any("follow_ups[0].purpose must be a string" in error for error in errors)
+
+
 def test_checker_reports_malformed_and_duplicated_ids(
     tmp_path: Path,
     monkeypatch,
@@ -177,10 +350,8 @@ def test_checker_uses_the_requested_large_text_limits() -> None:
     prediction["care_plan"]["warning_signs"] = [long_text]
     prediction["care_plan"]["diet"] = [long_text]
     prediction["care_plan"]["activity"] = [long_text]
-    prediction["care_plan"]["other_advice"] = ["x" * 301]
     errors = submit._prediction_errors(prediction)
 
-    assert any("care_plan.other_advice.0 exceeds 300 characters" in error for error in errors)
     assert not any(
         field in error
         for error in errors
@@ -198,6 +369,119 @@ def test_checker_uses_the_requested_large_text_limits() -> None:
         "care_plan.activity.0 exceeds 100000 characters" in error
         for error in submit._prediction_errors(prediction)
     )
+
+
+def test_checker_applies_all_organiser_string_limits() -> None:
+    prediction = submit._minimal_prediction("H2S-001")
+    prediction["care_plan"]["medicines"] = [
+        {
+            "name": "x" * 301,
+            "dose": "x" * 301,
+            "frequency": "x" * 301,
+            "timing": "x" * 301,
+            "duration": "x" * 301,
+            "how_to_take_plain": "x" * 100_001,
+        }
+    ]
+    prediction["care_plan"]["stop_medicines"] = ["x" * 301]
+    prediction["care_plan"]["follow_ups"] = [
+        {"date": "x" * 301, "with_whom": "x" * 301, "purpose": "x" * 100_001}
+    ]
+    prediction["plain_text_en"] = "x" * 100_001
+    prediction["translation"]["text"] = "x" * 100_001
+    prediction["care_plan"]["warning_signs"] = ["x" * 100_001]
+    prediction["care_plan"]["diet"] = ["x" * 100_001]
+    prediction["care_plan"]["activity"] = ["x" * 100_001]
+
+    errors = submit._prediction_errors(prediction)
+
+    for path in (
+        "care_plan.medicines.0.name",
+        "care_plan.medicines.0.dose",
+        "care_plan.medicines.0.frequency",
+        "care_plan.medicines.0.timing",
+        "care_plan.medicines.0.duration",
+        "care_plan.medicines.0.how_to_take_plain",
+        "care_plan.stop_medicines.0",
+        "care_plan.follow_ups.0.date",
+        "care_plan.follow_ups.0.with_whom",
+        "care_plan.follow_ups.0.purpose",
+        "plain_text_en",
+        "translation.text",
+        "care_plan.warning_signs.0",
+        "care_plan.diet.0",
+        "care_plan.activity.0",
+    ):
+        assert any(f"{path} exceeds" in error for error in errors), path
+
+
+def test_checker_normalizes_and_restricts_translation_language_code() -> None:
+    prediction = submit._minimal_prediction("H2S-001")
+    prediction["translation"]["language_code"] = "TE"
+
+    assert submit._prediction_errors(prediction) == []
+    assert prediction["translation"]["language_code"] == "te"
+
+    prediction["translation"]["language_code"] = "xx"
+    assert any(
+        "translation.language_code 'xx' is not allowed" in error
+        for error in submit._prediction_errors(prediction)
+    )
+
+
+@pytest.mark.parametrize("score", [float("inf"), float("-inf"), float("nan"), True, "1.5"])
+def test_checker_rejects_non_finite_or_non_numeric_readability_scores(score) -> None:
+    prediction = submit._minimal_prediction("H2S-001")
+    prediction["readability"]["score"] = score
+
+    assert any(
+        "readability.score must be a finite number or null" in error
+        for error in submit._prediction_errors(prediction)
+    )
+
+
+def test_checker_allows_null_readability_score_and_requires_metric_string() -> None:
+    prediction = submit._minimal_prediction("H2S-001")
+    prediction["readability"]["score"] = None
+    assert submit._prediction_errors(prediction) == []
+
+    prediction["readability"]["metric"] = None
+    assert any(
+        "readability.metric must be a string" in error
+        for error in submit._prediction_errors(prediction)
+    )
+
+
+def test_checker_rejects_invalid_utf8_and_lone_surrogates(
+    tmp_path: Path,
+    monkeypatch,
+) -> None:
+    monkeypatch.setattr(submit, "load_summary_ids", lambda split: ["H2S-001"])
+    path = tmp_path / "predictions.jsonl"
+    path.write_bytes(b"\xff")
+    assert any("not valid UTF-8" in error for error in submit.check_submission_file(path))
+
+    prediction = submit._minimal_prediction("H2S-001")
+    prediction["translation"]["text"] = "\ud800"
+    path.write_text(json.dumps(prediction) + "\n", encoding="utf-8")
+    assert any(
+        "character that is not valid UTF-8" in error for error in submit.check_submission_file(path)
+    )
+
+
+def test_checker_requires_one_json_object_per_nonblank_line(
+    tmp_path: Path,
+    monkeypatch,
+) -> None:
+    monkeypatch.setattr(submit, "load_summary_ids", lambda split: ["H2S-001"])
+    path = tmp_path / "predictions.jsonl"
+    prediction = submit._minimal_prediction("H2S-001")
+    path.write_text("\n[]\n" + json.dumps(prediction) + "\n", encoding="utf-8")
+
+    errors = submit.check_submission_file(path)
+
+    assert any("line 2 must contain a JSON object" in error for error in errors)
+    assert not any("line 1" in error for error in errors)
 
 
 def test_export_writes_a_minimal_object_for_one_failed_summary(
@@ -354,3 +638,31 @@ def test_rate_limit_exhaustion_writes_minimal_fallback_object(
     prediction = json.loads(destination.read_text(encoding="utf-8"))
     assert prediction == submit._minimal_prediction("H2S-001")
     assert mocked_client.chat.completions.create.call_count == 6
+
+
+def test_strict_export_runs_full_checker_and_returns_nonzero_on_failure(
+    tmp_path: Path,
+    monkeypatch,
+    capsys,
+) -> None:
+    monkeypatch.setattr(submit, "load_summary_ids", lambda split: ["H2S-001"])
+    monkeypatch.setattr(submit, "create_model_client", lambda: SimpleNamespace())
+    monkeypatch.setattr(
+        submit,
+        "_build_prediction",
+        lambda summary_id, client: submit._minimal_prediction(summary_id),
+    )
+    checked: list[tuple[Path, str]] = []
+
+    def reject_output(path: Path, split: str) -> list[str]:
+        checked.append((path, split))
+        return ["invalid follow-up date"]
+
+    monkeypatch.setattr(submit, "check_submission_file", reject_output)
+    destination = tmp_path / "predictions.jsonl"
+
+    result = submit.export_submission("dev", destination, strict=True)
+
+    assert result == 1
+    assert checked == [(destination, "dev")]
+    assert "Strict submission check failed: invalid follow-up date" in capsys.readouterr().err

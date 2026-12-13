@@ -229,4 +229,24 @@ def test_submit_passes_resume_chunk_options_to_exporter(
         "resume": True,
         "limit": 25,
         "sleep_seconds": 0.5,
+        "strict": False,
+    }
+
+
+def test_submit_passes_strict_flag_to_exporter(monkeypatch) -> None:
+    received: dict[str, object] = {}
+
+    def fake_export(split: str, output_path: Path, **options: object) -> int:
+        received.update(options)
+        return 0
+
+    monkeypatch.setattr(cli, "export_submission", fake_export)
+
+    assert cli.main(["submit", "--strict"]) == 0
+
+    assert received == {
+        "resume": False,
+        "limit": None,
+        "sleep_seconds": 0.0,
+        "strict": True,
     }

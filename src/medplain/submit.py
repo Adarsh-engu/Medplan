@@ -1,11 +1,12 @@
 """Export and validate organiser JSONL submissions."""
 
 import json
+import math
 import re
 import sys
 import time
 from collections import Counter
-from datetime import datetime
+from datetime import date, datetime, timedelta
 from pathlib import Path
 from typing import Any
 
@@ -30,6 +31,13 @@ _DATE_FORMATS = (
     "%d-%b-%y",
     "%d-%b-%Y",
 )
+_DISCHARGE_DATE_CONTEXT = re.compile(
+    r"\b(?:DOD|DATE\s+OF\s+DISCHARGE|DISCHARGE\s+DATE|DISCHARGED\s+ON)"
+    r"(?:\s*[:\-]\s*|\s+)(?P<date>\d{4}-\d{1,2}-\d{1,2}|\d{1,2}[./-]\d{1,2}[./-]\d{2,4}|"
+    r"\d{1,2}-[A-Za-z]{3}-\d{2,4})",
+    re.IGNORECASE,
+)
+_RELATIVE_FOLLOW_UP = re.compile(r"\b(?:after|in)\s+(\d+)\s+(day|week)s?\b", re.IGNORECASE)
 _DOCTOR_NAME = re.compile(r"\bDr\.?\s+[A-Z][A-Za-z'.-]*")
 _ACTIVITY_OR_INSTRUCTIONS = re.compile(
     r"^\s*(?P<label>ACTIVITY\s+AND\s+LIMITATIONS|DISCHARGE\s+INSTRUCTIONS)"
@@ -53,9 +61,6 @@ _CARE_PLAN_KEYS = {
     "diet",
     "activity",
     "follow_ups",
-    "wound_care",
-    "other_advice",
-    "continue_previous_medications",
 }
 _MEDICINE_KEYS = {
     "name",
@@ -65,24 +70,42 @@ _MEDICINE_KEYS = {
     "duration",
     "how_to_take_plain",
 }
-_FOLLOW_UP_KEYS = {"date", "with_whom", "purpose", "bring"}
-_LARGE_STRING_PATHS = {
-    ("plain_text_en",),
-    ("translation", "text"),
-}
-_LARGE_CARE_PLAN_FIELDS = {"warning_signs", "diet", "activity"}
+_FOLLOW_UP_KEYS = {"date", "with_whom", "purpose"}
 _LARGE_STRING_LIMIT = 100_000
 _DEFAULT_STRING_LIMIT = 300
+_ALLOWED_LANGUAGE_CODES = frozenset(
+    {"hi", "mr", "ne", "kok", "bn", "as", "pa", "gu", "or", "ta", "te", "kn", "ml", "ur"}
+)
 
 
-def _date_as_iso(value: str) -> str:
+def _date_as_iso(value: str) -> str | None:
     for candidate in _DATE_CANDIDATE.findall(value):
         for date_format in _DATE_FORMATS:
             try:
                 return datetime.strptime(candidate, date_format).date().isoformat()
             except ValueError:
                 continue
-    return ""
+    return None
+
+
+def _discharge_date_as_iso(source_text: str) -> str | None:
+    for match in _DISCHARGE_DATE_CONTEXT.finditer(source_text):
+        parsed = _date_as_iso(match.group("date"))
+        if parsed is not None:
+            return parsed
+    return None
+
+
+def _follow_up_date_as_iso(value: str, discharge_date: str | None) -> str | None:
+    absolute_date = _date_as_iso(value)
+    if absolute_date is not None:
+        return absolute_date
+    relative = _RELATIVE_FOLLOW_UP.search(value)
+    if relative is None or discharge_date is None:
+        return None
+    amount = int(relative.group(1))
+    days = amount * (7 if relative.group(2).casefold() == "week" else 1)
+    return (date.fromisoformat(discharge_date) + timedelta(days=days)).isoformat()
 
 
 def _instruction_category(source_text: str, quote: str) -> str:
@@ -201,11 +224,15 @@ def _prediction_object(
             other_advice.append(instruction.text)
 
     follow_ups = []
+    discharge_date = _discharge_date_as_iso(source_text)
     for item in plan.follow_ups:
         date_source = " ".join(part for part in (item.when or "", item.instruction) if part)
+        follow_up_date = _follow_up_date_as_iso(date_source, discharge_date)
+        if follow_up_date is None:
+            continue
         follow_ups.append(
             {
-                "date": _date_as_iso(date_source),
+                "date": follow_up_date,
                 "with_whom": (
                     _DOCTOR_NAME.search(item.instruction).group(0)
                     if _DOCTOR_NAME.search(item.instruction)
@@ -266,11 +293,30 @@ def _required_key_errors(value: Any, required: set[str], path: str) -> list[str]
 
 
 def _string_limit(path: tuple[str, ...]) -> int:
-    if path in _LARGE_STRING_PATHS or (path and path[-1] == "how_to_take_plain"):
+    if path in {("plain_text_en",), ("translation", "text")}:
         return _LARGE_STRING_LIMIT
-    if len(path) >= 3 and path[0] == "care_plan" and path[1] in _LARGE_CARE_PLAN_FIELDS:
+    if len(path) == 4 and path[:2] == ("care_plan", "medicines"):
+        return _LARGE_STRING_LIMIT if path[-1] == "how_to_take_plain" else _DEFAULT_STRING_LIMIT
+    if (
+        len(path) == 3
+        and path[0] == "care_plan"
+        and path[1] in {"warning_signs", "diet", "activity"}
+    ):
         return _LARGE_STRING_LIMIT
-    return _DEFAULT_STRING_LIMIT
+    if len(path) == 4 and path[:2] == ("care_plan", "follow_ups"):
+        if path[-1] == "purpose":
+            return _LARGE_STRING_LIMIT
+        if path[-1] in {"date", "with_whom"}:
+            return _DEFAULT_STRING_LIMIT
+    if len(path) == 3 and path[:2] == ("care_plan", "stop_medicines"):
+        return _DEFAULT_STRING_LIMIT
+    if path in {
+        ("summary_id",),
+        ("translation", "language_code"),
+        ("readability", "metric"),
+    }:
+        return _DEFAULT_STRING_LIMIT
+    return -1
 
 
 def _string_length_errors(value: Any, path: tuple[str, ...] = ()) -> list[str]:
@@ -283,7 +329,7 @@ def _string_length_errors(value: Any, path: tuple[str, ...] = ()) -> list[str]:
             errors.extend(_string_length_errors(child, (*path, str(index))))
     elif isinstance(value, str):
         limit = _string_limit(path)
-        if len(value) > limit:
+        if limit >= 0 and len(value) > limit:
             errors.append(f"{'.'.join(path)} exceeds {limit} characters")
     return errors
 
@@ -292,6 +338,12 @@ def _prediction_errors(prediction: Any, expected_id: str | None = None) -> list[
     errors = _required_key_errors(prediction, _TOP_LEVEL_KEYS, "prediction")
     if not isinstance(prediction, dict):
         return errors
+    try:
+        json.dumps(prediction, ensure_ascii=False).encode("utf-8")
+    except UnicodeEncodeError:
+        errors.append("prediction contains a character that is not valid UTF-8")
+    except (TypeError, ValueError):
+        errors.append("prediction is not JSON serializable")
     if not isinstance(prediction.get("summary_id"), str) or not prediction["summary_id"]:
         errors.append("summary_id must be a non-empty string")
     if expected_id is not None and prediction.get("summary_id") != expected_id:
@@ -302,6 +354,15 @@ def _prediction_errors(prediction: Any, expected_id: str | None = None) -> list[
     care_plan = prediction.get("care_plan")
     errors.extend(_required_key_errors(care_plan, _CARE_PLAN_KEYS, "care_plan"))
     if isinstance(care_plan, dict):
+        for field in _CARE_PLAN_KEYS:
+            if field in care_plan and not isinstance(care_plan[field], list):
+                errors.append(f"care_plan.{field} must be an array")
+        for field in ("stop_medicines", "warning_signs", "diet", "activity"):
+            values = care_plan.get(field)
+            if isinstance(values, list):
+                for index, value in enumerate(values):
+                    if not isinstance(value, str):
+                        errors.append(f"care_plan.{field}[{index}] must be a string")
         medicines = care_plan.get("medicines")
         if isinstance(medicines, list):
             for index, medicine in enumerate(medicines):
@@ -310,10 +371,11 @@ def _prediction_errors(prediction: Any, expected_id: str | None = None) -> list[
                 )
                 if isinstance(medicine, dict):
                     for key in _MEDICINE_KEYS:
-                        if not isinstance(medicine.get(key), str):
-                            errors.append(f"care_plan.medicines[{index}].{key} must be a string")
-        else:
-            errors.append("care_plan.medicines must be an array")
+                        value = medicine.get(key)
+                        if key in medicine and value is not None and not isinstance(value, str):
+                            errors.append(
+                                f"care_plan.medicines[{index}].{key} must be a string or null"
+                            )
         follow_ups = care_plan.get("follow_ups")
         if isinstance(follow_ups, list):
             for index, item in enumerate(follow_ups):
@@ -325,69 +387,69 @@ def _prediction_errors(prediction: Any, expected_id: str | None = None) -> list[
                     )
                 )
                 if isinstance(item, dict):
-                    for key in _FOLLOW_UP_KEYS - {"bring"}:
-                        if not isinstance(item.get(key), str):
+                    for key in _FOLLOW_UP_KEYS:
+                        if key not in item:
+                            continue
+                        value = item[key]
+                        allow_none = key != "date"
+                        if value is None and allow_none:
+                            continue
+                        if not isinstance(value, str):
                             errors.append(f"care_plan.follow_ups[{index}].{key} must be a string")
                     date_value = item.get("date")
-                    if isinstance(date_value, str) and date_value:
-                        if re.fullmatch(r"\d{4}-\d{2}-\d{2}", date_value) is None:
-                            errors.append(f"care_plan.follow_ups[{index}].date must use YYYY-MM-DD")
-                        else:
-                            try:
-                                datetime.strptime(date_value, "%Y-%m-%d")
-                            except ValueError:
-                                errors.append(
-                                    f"care_plan.follow_ups[{index}].date is not a valid date"
-                                )
-                    bring = item.get("bring")
-                    if not isinstance(bring, list) or not all(
-                        isinstance(value, str) for value in bring
-                    ):
-                        errors.append(
-                            f"care_plan.follow_ups[{index}].bring must be an array of strings"
-                        )
-        else:
-            errors.append("care_plan.follow_ups must be an array")
-        for field in (
-            "stop_medicines",
-            "warning_signs",
-            "diet",
-            "activity",
-            "wound_care",
-            "other_advice",
-        ):
-            values = care_plan.get(field)
-            if not isinstance(values, list) or not all(isinstance(value, str) for value in values):
-                errors.append(f"care_plan.{field} must be an array of strings")
-        if not isinstance(care_plan.get("continue_previous_medications"), bool):
-            errors.append("care_plan.continue_previous_medications must be a boolean")
+                    if isinstance(date_value, str):
+                        try:
+                            if re.fullmatch(r"\d{4}-\d{2}-\d{2}", date_value) is None:
+                                raise ValueError
+                            date.fromisoformat(date_value)
+                        except ValueError:
+                            errors.append(
+                                f"care_plan.follow_ups[{index}].date must be a real date "
+                                f"in YYYY-MM-DD format, got {date_value!r}"
+                            )
+                elif item is not None:
+                    errors.append(f"care_plan.follow_ups[{index}] must be an object")
 
+    translation = prediction.get("translation")
     errors.extend(
         _required_key_errors(
-            prediction.get("translation"),
+            translation,
             {"language_code", "text"},
             "translation",
         )
     )
+    if isinstance(translation, dict):
+        language_code = translation.get("language_code")
+        if isinstance(language_code, str):
+            normalized_language = language_code.strip().lower()
+            translation["language_code"] = normalized_language
+            if normalized_language not in _ALLOWED_LANGUAGE_CODES:
+                errors.append(f"translation.language_code {normalized_language!r} is not allowed")
+        for key in ("language_code", "text"):
+            if key in translation and not isinstance(translation[key], str):
+                errors.append(f"translation.{key} must be a string")
+    readability = prediction.get("readability")
     errors.extend(
         _required_key_errors(
-            prediction.get("readability"),
+            readability,
             {"metric", "score"},
             "readability",
         )
     )
-    translation = prediction.get("translation")
-    if isinstance(translation, dict):
-        for key in ("language_code", "text"):
-            if not isinstance(translation.get(key), str):
-                errors.append(f"translation.{key} must be a string")
-    readability = prediction.get("readability")
     if isinstance(readability, dict):
-        if not isinstance(readability.get("metric"), str):
+        metric = readability.get("metric")
+        if "metric" in readability and not isinstance(metric, str):
             errors.append("readability.metric must be a string")
         score = readability.get("score")
-        if isinstance(score, bool) or not isinstance(score, (int, float)):
-            errors.append("readability.score must be numeric")
+        if score is not None:
+            if isinstance(score, bool) or not isinstance(score, (int, float)):
+                errors.append("readability.score must be a finite number or null")
+            else:
+                try:
+                    if not math.isfinite(float(score)):
+                        errors.append("readability.score must be a finite number or null")
+                except OverflowError:
+                    errors.append("readability.score must be a finite number or null")
     errors.extend(_string_length_errors(prediction))
     return errors
 
@@ -402,28 +464,39 @@ def check_submission_file(path: Path, split: str = "test") -> list[str]:
 
     seen: Counter[str] = Counter()
     try:
-        stream = path.open(encoding="utf-8")
+        with path.open(encoding="utf-8-sig") as stream:
+            for line_number, line in enumerate(stream, start=1):
+                if not line.strip():
+                    continue
+                try:
+                    prediction = json.loads(line)
+                except json.JSONDecodeError as error:
+                    errors.append(f"line {line_number} is malformed JSON: {error.msg}")
+                    continue
+                if not isinstance(prediction, dict):
+                    errors.append(f"line {line_number} must contain a JSON object")
+                    continue
+                try:
+                    json.dumps(prediction, ensure_ascii=False).encode("utf-8")
+                except UnicodeEncodeError:
+                    errors.append(
+                        f"line {line_number} contains a character that is not valid UTF-8"
+                    )
+                    continue
+                summary_id = prediction.get("summary_id")
+                if isinstance(summary_id, str) and summary_id:
+                    seen[summary_id] += 1
+                    if summary_id not in expected_counts:
+                        errors.append(
+                            f"line {line_number} has unexpected summary_id {summary_id!r}"
+                        )
+                errors.extend(
+                    f"line {line_number}: {message}" for message in _prediction_errors(prediction)
+                )
+    except UnicodeDecodeError:
+        return [f"{path} is not valid UTF-8 text"]
     except OSError as error:
         return [f"cannot read {path}: {error}"]
-
-    with stream:
-        for line_number, line in enumerate(stream, start=1):
-            try:
-                prediction = json.loads(line)
-            except json.JSONDecodeError as error:
-                errors.append(f"line {line_number} is malformed JSON: {error.msg}")
-                continue
-            if not isinstance(prediction, dict):
-                errors.append(f"line {line_number} must contain a JSON object")
-                continue
-            summary_id = prediction.get("summary_id")
-            if isinstance(summary_id, str) and summary_id:
-                seen[summary_id] += 1
-                if summary_id not in expected_counts:
-                    errors.append(f"line {line_number} has unexpected summary_id {summary_id!r}")
-            errors.extend(
-                f"line {line_number}: {message}" for message in _prediction_errors(prediction)
-            )
 
     for summary_id, count in seen.items():
         if count > 1:
@@ -459,9 +532,11 @@ def _read_existing_predictions(
 
     existing_ids: set[str] = set()
     previous_line_ended = True
-    with path.open(encoding="utf-8", newline="") as stream:
+    with path.open(encoding="utf-8-sig", newline="") as stream:
         for line_number, line in enumerate(stream, start=1):
             previous_line_ended = line.endswith(("\n", "\r"))
+            if not line.strip():
+                continue
             try:
                 prediction = json.loads(line)
             except json.JSONDecodeError as error:
@@ -493,6 +568,7 @@ def export_submission(
     resume: bool = False,
     limit: int | None = None,
     sleep_seconds: float = 0.0,
+    strict: bool = False,
 ) -> int:
     """Write valid organiser records, preserving completed records when resuming."""
     if limit is not None and limit <= 0:
@@ -567,12 +643,17 @@ def export_submission(
                 if sleep_seconds and index < len(pending_ids):
                     time.sleep(sleep_seconds)
 
-    if len(existing_ids) + len(pending_ids) == len(summary_ids):
+    complete = len(existing_ids) + len(pending_ids) == len(summary_ids)
+    if strict or complete:
         validation_errors = check_submission_file(output_path, split)
         if validation_errors:
             for error in validation_errors:
-                print(f"Submission check failed: {error}", file=sys.stderr)
+                print(f"Strict submission check failed: {error}", file=sys.stderr)
+            processed = len(pending_ids)
+            print(f"processed={processed} failed={failed} resumed={resumed}")
             return 1
+        if strict:
+            print(f"Strict submission check passed: {output_path}")
 
     processed = len(pending_ids)
     print(f"processed={processed} failed={failed} resumed={resumed}")
