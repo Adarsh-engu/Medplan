@@ -312,8 +312,10 @@ def _follow_up_line(item: FollowUp) -> str:
         if location_match:
             break
     where = location_match.group(1).strip() if location_match else "where not stated"
-    bring = ", ".join(item.bring) if item.bring else "nothing listed"
-    return f"{visit_date} - {where} - Bring: {bring}"
+    line = f"{visit_date} - {where}"
+    if item.bring:
+        line += f" - Bring: {', '.join(item.bring)}"
+    return line
 
 
 def _styles() -> dict[str, ParagraphStyle]:
@@ -404,6 +406,15 @@ def _styles() -> dict[str, ParagraphStyle]:
             leading=15,
             textColor=_INK,
             spaceAfter=3,
+        ),
+        "warning_title_te": ParagraphStyle(
+            "FridgeWarningTitleTelugu",
+            parent=base["Heading2"],
+            fontName=regular,
+            fontSize=14,
+            leading=15,
+            textColor=_WARNING_BORDER,
+            spaceAfter=2,
         ),
         "small": ParagraphStyle(
             "FridgeSmall",
@@ -522,15 +533,18 @@ def _make_story(
         english_warning_text = "<br/>".join("• " + _escape(warning) for warning in warnings)
         warning_rows.append([Paragraph(english_warning_text, styles["warning"])])
         if include_telugu:
-            telugu_warnings = "; ".join(_warning_translation(warning) for warning in warnings)
             warning_rows.append(
                 [
                     Paragraph(
-                        "తెలుగు: ఈ లక్షణాలు ఉంటే వెంటనే ఆసుపత్రికి వెళ్లండి: " + _escape(telugu_warnings) + ".",
-                        styles["warning_te"],
+                        "తెలుగు: ఈ లక్షణాలు ఉంటే వెంటనే ఆసుపత్రికి వెళ్లండి:",
+                        styles["warning_title_te"],
                     )
                 ]
             )
+            telugu_warning_text = "<br/>".join(
+                "• " + _escape(_warning_translation(warning)) for warning in warnings
+            )
+            warning_rows.append([Paragraph(telugu_warning_text, styles["warning_te"])])
         warning_table = Table(
             warning_rows,
             colWidths=[A4[0] - 24 * mm],

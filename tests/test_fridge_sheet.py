@@ -2,14 +2,17 @@ import re
 from datetime import date
 from types import SimpleNamespace
 
+from reportlab.platypus import Paragraph, Table
+
 from medplain.fridge_sheet import (
     _build_pdf,
     _follow_up_line,
+    _make_story,
     _warning_translation,
     build_fridge_sheet_pdf,
     medicine_time_cells,
 )
-from medplain.schema import CarePlan
+from medplain.schema import CarePlan, WarningItem
 
 
 def _plan_with_medicines(count: int = 1) -> tuple[CarePlan, str]:
@@ -89,6 +92,52 @@ def test_follow_up_line_uses_the_clinic_after_a_dash() -> None:
     )
 
     assert _follow_up_line(follow_up) == "2026-07-03 - OBG OPD - Bring: home BP chart"
+
+
+def test_follow_up_without_bring_items_omits_the_bring_clause() -> None:
+    follow_up = SimpleNamespace(
+        instruction="Review at OBG OPD on 03/07/2026.",
+        when="2026-07-03",
+        bring=[],
+    )
+
+    assert "Bring" not in _follow_up_line(follow_up)
+
+
+def test_two_warnings_render_as_separate_telugu_bullets() -> None:
+    plan, source = _plan_with_medicines()
+    warning_quotes = ("Chest pain.", "Fever.")
+    source += "\n" + "\n".join(warning_quotes)
+    plan = plan.model_copy(
+        update={
+            "warnings": [
+                WarningItem.model_validate(
+                    {"text": quote, "source_quote": quote},
+                    context={"source_text": source},
+                )
+                for quote in warning_quotes
+            ]
+        }
+    )
+
+    story = _make_story(
+        plan,
+        source,
+        "H2S-SYNTHETIC",
+        date(2026, 12, 13),
+        include_telugu=True,
+        cell_padding=0.7,
+    )
+    warning_table = next(
+        element for element in story if isinstance(element, Table) and len(element._cellvalues) == 4
+    )
+    telugu_heading = warning_table._cellvalues[2][0]
+    telugu_bullets = warning_table._cellvalues[3][0]
+
+    assert isinstance(telugu_heading, Paragraph)
+    assert telugu_heading.text == "తెలుగు: ఈ లక్షణాలు ఉంటే వెంటనే ఆసుపత్రికి వెళ్లండి:"
+    assert isinstance(telugu_bullets, Paragraph)
+    assert telugu_bullets.text == "• ఛాతీ నొప్పి<br/>• జ్వరం"
 
 
 def test_telugu_warning_keeps_source_numbers_in_latin_script() -> None:
