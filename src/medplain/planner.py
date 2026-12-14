@@ -976,7 +976,8 @@ def _has_balanced_brackets(text: str) -> bool:
 
 def _medication_dose_match(segment_text: str) -> re.Match[str] | None:
     for match in _MEDICATION_DOSE.finditer(segment_text):
-        if _bracket_stack(segment_text[: match.start()]) == []:
+        prefix = re.sub(r"^\s*\d+[.)]\s*", "", segment_text[: match.start()])
+        if _bracket_stack(prefix) == []:
             return match
     return None
 

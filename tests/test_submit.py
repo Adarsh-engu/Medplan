@@ -168,6 +168,49 @@ def test_submission_dose_mapping_uses_organizer_count_spelling(
     assert prediction["care_plan"]["medicines"][0]["dose"] == expected_dose
 
 
+@pytest.mark.parametrize(
+    ("name", "dose", "source_row", "expected_dose"),
+    (
+        ("Ceftum", "500 mg", "1) T. Ceftum 500 mg BD", "500 mg"),
+        ("Cefuroxime", "500 mg", "1) T. Cefuroxime 500 mg BD", "500 mg"),
+        ("Ceftum", None, "1) T. Ceftum BD", ""),
+    ),
+)
+def test_submission_dose_is_independent_of_medicine_name(
+    name: str,
+    dose: str | None,
+    source_row: str,
+    expected_dose: str,
+) -> None:
+    source = f"Type 2 diabetes.\nDISCHARGE MEDICATIONS:\n{source_row}"
+    plan = CarePlan.model_validate(
+        {
+            "diagnosis_summary": {
+                "text": "Type 2 diabetes.",
+                "source_quote": "Type 2 diabetes.",
+            },
+            "medications": [
+                {
+                    "name": name,
+                    "dose": dose,
+                    "frequency": "twice a day",
+                    "source_quote": source_row,
+                }
+            ],
+            "warnings": [],
+            "follow_ups": [],
+            "lifestyle_advice": [],
+        },
+        context={"source_text": source},
+    )
+
+    prediction = submit._prediction_object("H2S-001", source, plan, "", "")
+    medicine = prediction["care_plan"]["medicines"][0]
+
+    assert medicine["name"] == name
+    assert medicine["dose"] == expected_dose
+
+
 def test_prediction_mapping_drops_follow_ups_without_real_dates() -> None:
     source = mapping_summary()
     plan = plan_for(source)

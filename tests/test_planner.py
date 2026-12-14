@@ -3,8 +3,11 @@ from types import SimpleNamespace
 from typing import Any
 from unittest.mock import MagicMock
 
+import pytest
+
 from medplain.organizer_data import DrugReferenceEntry
 from medplain.planner import (
+    _medication_dose_match,
     extract_care_plan,
     find_medication_lines,
     number_segments,
@@ -150,6 +153,68 @@ def test_tab_medication_dose_schedule_parses_as_twice_a_day() -> None:
     assert parsed.name == "Metformin"
     assert parsed.dose == "500 mg"
     assert parsed.frequency == "twice a day"
+
+
+@pytest.mark.parametrize("marker", ("1) ", "- ", ""))
+def test_list_marked_ceftum_rows_keep_the_source_dose(marker: str) -> None:
+    segment = number_segments(f"{marker}T. Ceftum 500 mg BD")[0]
+
+    parsed = parse_medication_segment(segment)
+
+    assert parsed is not None
+    assert parsed.name == "Ceftum"
+    assert parsed.dose == "500 mg"
+    assert parsed.frequency == "twice a day"
+
+
+@pytest.mark.parametrize(
+    "source",
+    (
+        "1) T. Ceftum (500 mg) BD",
+        "1) T. Ceftum (see (note 500 mg)) BD",
+    ),
+)
+def test_medication_dose_inside_parenthetical_is_not_extracted(source: str) -> None:
+    assert _medication_dose_match(source) is None
+
+
+def test_brand_and_generic_medication_rows_keep_source_doses() -> None:
+    brand_reference = {
+        "ceftum": DrugReferenceEntry(
+            "Cefuroxime",
+            ("Cefuroxime", "Ceftum"),
+            "treats bacterial infection",
+        )
+    }
+    brand_scan = scan_medication_lines(
+        number_segments("DISCHARGE MEDICATIONS:\n1) T. Ceftum 500 mg BD"),
+        drug_reference=brand_reference,
+    )
+    generic_scan = scan_medication_lines(
+        number_segments("DISCHARGE MEDICATIONS:\n1) T. Cefuroxime 500 mg BD"),
+        drug_reference=brand_reference,
+    )
+
+    assert [(item.name, item.dose) for item in brand_scan.medications] == [("Ceftum", "500 mg")]
+    assert [(item.name, item.dose) for item in generic_scan.medications] == [
+        ("Cefuroxime", "500 mg")
+    ]
+
+
+def test_medication_without_source_dose_is_not_given_a_dose() -> None:
+    scan = scan_medication_lines(
+        number_segments("DISCHARGE MEDICATIONS:\n1) T. Ceftum BD"),
+        drug_reference={
+            "ceftum": DrugReferenceEntry(
+                "Cefuroxime",
+                ("Cefuroxime", "Ceftum"),
+                "treats bacterial infection",
+            )
+        },
+    )
+
+    assert len(scan.medications) == 1
+    assert scan.medications[0].dose is None
 
 
 def test_form_prefix_preserves_multiword_drug_name_and_q8h() -> None:
