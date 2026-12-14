@@ -842,6 +842,24 @@ def test_follow_up_dates_are_normalized_day_first_for_each_separator() -> None:
         assert [item.when for item in result.follow_ups] == [expected_date]
 
 
+def test_follow_up_abbreviation_headings_and_month_name_dates_are_parsed() -> None:
+    for heading, source_date, expected_date in (
+        ("F/U:", "17th September 2026", "2026-09-17"),
+        ("FU:", "21st October 2026", "2026-10-21"),
+        ("F.U. -", "20 Jul 2026", "2026-07-20"),
+    ):
+        summary = (
+            "DIAGNOSIS:\nMinor sprain.\n"
+            "DISCHARGE MEDICATIONS:\nTab Metformin 500 mg daily.\n"
+            f"{heading}\nReview at the clinic on {source_date} (POD 8)."
+        )
+
+        result = extract_care_plan(summary, client=mock_client(""))
+
+        assert isinstance(result, CarePlan)
+        assert [item.when for item in result.follow_ups] == [expected_date]
+
+
 def test_standalone_stop_medication_line_is_not_extracted_as_active_medication() -> None:
     summary = "DISCHARGE DIAGNOSIS:\nMinor sprain.\nADV ON DISCHARGE -\n• Stop Tab. Aspirin 75 mg."
 

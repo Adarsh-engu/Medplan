@@ -165,6 +165,22 @@ def test_prediction_mapping_drops_follow_ups_without_real_dates() -> None:
     assert prediction["care_plan"]["follow_ups"] == []
 
 
+def test_prediction_mapping_still_drops_a_follow_up_with_no_date() -> None:
+    source = mapping_summary()
+    plan = plan_for(source)
+    undated = plan.follow_ups[0].model_copy(
+        update={
+            "instruction": "Review with Dr. Y at the next appointment.",
+            "when": None,
+        }
+    )
+    plan = plan.model_copy(update={"follow_ups": [undated]})
+
+    prediction = submit._prediction_object("H2S-001", source, plan, "", "")
+
+    assert prediction["care_plan"]["follow_ups"] == []
+
+
 def test_prediction_mapping_anchors_relative_follow_up_to_discharge_date() -> None:
     source = mapping_summary().replace("Type 2 diabetes.", "DOD - 01/02/2026.\nType 2 diabetes.")
     plan = plan_for(source)
@@ -187,6 +203,10 @@ def test_prediction_mapping_anchors_relative_follow_up_to_discharge_date() -> No
         ("20-02-2026", "2026-02-20"),
         ("05/06/2026", "2026-06-05"),
         ("07.07.2026", "2026-07-07"),
+        ("17th September 2026", "2026-09-17"),
+        ("21st October 2026", "2026-10-21"),
+        ("20 Jul 2026", "2026-07-20"),
+        ("01-May-26", "2026-05-01"),
     ],
 )
 def test_date_parser_handles_organiser_date_formats(source_date: str, expected: str) -> None:

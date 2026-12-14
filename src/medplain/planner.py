@@ -5,7 +5,7 @@ import os
 import re
 from collections.abc import Mapping
 from dataclasses import dataclass, replace
-from datetime import date
+from datetime import date, datetime
 from typing import Any, Callable
 
 from openai import OpenAI
@@ -43,7 +43,9 @@ _FOLLOW_UP_WHEN = re.compile(
     re.IGNORECASE,
 )
 _FOLLOW_UP_DATE = re.compile(
-    r"(?<!\d)(?P<day>\d{1,2})[./-](?P<month>\d{1,2})[./-](?P<year>\d{4})(?!\d)"
+    r"(?<!\d)(?P<day>\d{1,2})(?:st|nd|rd|th)?"
+    r"(?:[./-](?P<month>\d{1,2})[./-]|[\s-]+(?P<month_name>[A-Za-z]{3,9})[\s-]+)"
+    r"(?P<year>\d{2,4})(?!\d)"
 )
 _DOCTOR_SIGNATURE = re.compile(
     r"^\s*(?:Dr\.?(?:\s|$)|Doctor\b|Consultant\b|Signature\b)",
@@ -232,7 +234,7 @@ _LABELLED_SECTION_PATTERNS = {
         re.I,
     ),
     "follow_up": re.compile(
-        r"^\s*(?:FOLLOW[\s-]*UP|REVIEW)\s*(?::\s*|-\s*|$)",
+        r"^\s*(?:FOLLOW[\s-]*UP|REVIEW|F/U|F\.U\.|FU)\s*(?::\s*|-\s*|$)",
         re.I,
     ),
     "stop_medicines": re.compile(
@@ -377,7 +379,7 @@ _INLINE_CARE_SECTION_HEADING = re.compile(
     r"drugs?\s+to\s+be\s+stopped|stopped\s+medications?|"
     r"medications?\s+to\s+continue|medicines?\s+to\s+continue|"
     r"drugs?\s+to\s+continue|other\s+advice|warning\s+signs?|"
-    r"follow[\s-]*up|review|wound\s+care|dressing|activity|others|diet)"
+    r"follow[\s-]*up|review|f/u|f\.u\.|fu|wound\s+care|dressing|activity|others|diet)"
     r"(?P<separator>\s*[:\-]\s*|\s*$)",
     re.IGNORECASE,
 )
@@ -1351,11 +1353,26 @@ def _follow_up_when_values(segment_text: str) -> list[str]:
     values = []
     for match in _FOLLOW_UP_DATE.finditer(segment_text):
         try:
-            value = date(
-                int(match.group("year")),
-                int(match.group("month")),
-                int(match.group("day")),
-            ).isoformat()
+            year = int(match.group("year"))
+            if year < 100:
+                year += 2000 if year < 70 else 1900
+            month_name = match.group("month_name")
+            if month_name:
+                month_format = "%b" if len(month_name) <= 4 else "%B"
+                value = (
+                    datetime.strptime(
+                        f"{match.group('day')} {month_name.rstrip('.')} {year}",
+                        f"%d {month_format} %Y",
+                    )
+                    .date()
+                    .isoformat()
+                )
+            else:
+                value = date(
+                    year,
+                    int(match.group("month")),
+                    int(match.group("day")),
+                ).isoformat()
         except ValueError:
             continue
         if value not in values:

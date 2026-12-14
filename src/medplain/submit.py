@@ -19,9 +19,15 @@ from medplain.schema import CarePlan, Medication
 from medplain.translate_te import translate_plan_items
 
 PROJECT_ROOT = Path(__file__).resolve().parents[2]
+_DATE_TEXT_PATTERN = (
+    r"(?:\d{4}-\d{1,2}-\d{1,2}|"
+    r"\d{1,2}[./-]\d{1,2}[./-]\d{2,4}|"
+    r"\d{1,2}-[A-Za-z]{3}-\d{2,4}|"
+    r"\d{1,2}(?:st|nd|rd|th)?[\s-]+[A-Za-z]{3,9}[\s-]+\d{2,4})"
+)
 _DATE_CANDIDATE = re.compile(
-    r"\b(?:\d{4}-\d{1,2}-\d{1,2}|\d{1,2}[./-]\d{1,2}[./-]\d{2,4}|"
-    r"\d{1,2}-[A-Za-z]{3}-\d{2,4})\b"
+    rf"\b{_DATE_TEXT_PATTERN}\b",
+    re.IGNORECASE,
 )
 _DATE_FORMATS = (
     "%Y-%m-%d",
@@ -30,11 +36,18 @@ _DATE_FORMATS = (
     "%d.%m.%Y",
     "%d-%b-%y",
     "%d-%b-%Y",
+    "%d %b %Y",
+    "%d %B %Y",
+    "%d-%b-%Y",
+    "%d-%B-%Y",
+    "%d %b %y",
+    "%d %B %y",
+    "%d-%B-%y",
 )
+_ORDINAL_SUFFIX = re.compile(r"(?<=\d)(?:st|nd|rd|th)\b", re.IGNORECASE)
 _DISCHARGE_DATE_CONTEXT = re.compile(
     r"\b(?:DOD|DATE\s+OF\s+DISCHARGE|DISCHARGE\s+DATE|DISCHARGED\s+ON)"
-    r"(?:\s*[:\-]\s*|\s+)(?P<date>\d{4}-\d{1,2}-\d{1,2}|\d{1,2}[./-]\d{1,2}[./-]\d{2,4}|"
-    r"\d{1,2}-[A-Za-z]{3}-\d{2,4})",
+    rf"(?:\s*[:\-]\s*|\s+)(?P<date>{_DATE_TEXT_PATTERN})",
     re.IGNORECASE,
 )
 _RELATIVE_FOLLOW_UP = re.compile(r"\b(?:after|in)\s+(\d+)\s+(day|week)s?\b", re.IGNORECASE)
@@ -80,6 +93,7 @@ _ALLOWED_LANGUAGE_CODES = frozenset(
 
 def _date_as_iso(value: str) -> str | None:
     for candidate in _DATE_CANDIDATE.findall(value):
+        candidate = _ORDINAL_SUFFIX.sub("", candidate)
         for date_format in _DATE_FORMATS:
             try:
                 return datetime.strptime(candidate, date_format).date().isoformat()
