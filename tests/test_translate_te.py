@@ -47,6 +47,70 @@ def test_valid_telugu_translation_passes_guards() -> None:
     assert client.chat.completions.create.call_args.kwargs["timeout"].read == 25
 
 
+def test_date_only_phrase_is_returned_unchanged_without_a_model_call() -> None:
+    source = "05/06/2026"
+    client = mock_client()
+
+    result = translate_text(source, client=client)
+
+    assert result == TranslationResult(source, False, False)
+    client.chat.completions.create.assert_not_called()
+
+
+def test_dose_only_phrase_is_returned_unchanged_without_a_model_call() -> None:
+    source = "500 mg"
+    client = mock_client()
+
+    result = translate_text(source, client=client)
+
+    assert result == TranslationResult(source, False, False)
+    client.chat.completions.create.assert_not_called()
+
+
+def test_date_only_phrase_is_not_marked_for_translation_review() -> None:
+    source = "2026-07-07"
+
+    result = translate_text(source, client=mock_client())
+
+    assert result.text == source
+    assert not result.machine_translated
+    assert not result.needs_translation_review
+
+
+def test_batch_skips_date_only_and_dose_only_strings() -> None:
+    from medplain.schema import CarePlan
+
+    source = "2026-07-07\n500 mg"
+    plan = CarePlan.model_validate(
+        {
+            "diagnosis_summary": {
+                "text": "2026-07-07",
+                "source_quote": "2026-07-07",
+            },
+            "medications": [],
+            "warnings": [{"text": "500 mg", "source_quote": "500 mg"}],
+            "follow_ups": [
+                {
+                    "instruction": "2026-07-07",
+                    "when": "2026-07-07",
+                    "source_quote": "2026-07-07",
+                }
+            ],
+            "lifestyle_advice": [],
+        },
+        context={"source_text": source},
+    )
+    client = mock_client()
+
+    translated = translate_plan_items(plan, client=client)
+
+    assert translated.model_calls == 0
+    client.chat.completions.create.assert_not_called()
+    assert translated["diagnosis_summary"] == TranslationResult("2026-07-07", False, False)
+    assert translated["warning:0"] == TranslationResult("500 mg", False, False)
+    assert translated["follow_up:0"] == TranslationResult("2026-07-07", False, False)
+
+
 def test_telugu_number_word_satisfies_digit_guard() -> None:
     source = "See your clinician in 2 weeks."
     translated = "రెండు వారాల్లో వైద్యుడిని కలవండి."
@@ -116,6 +180,18 @@ def test_output_without_telugu_is_rejected_and_retried() -> None:
     assert client.chat.completions.create.call_count == 2
     retry_prompt = client.chat.completions.create.call_args_list[1].kwargs["messages"][1]["content"]
     assert "output contains no Telugu characters" in retry_prompt
+
+
+def test_prose_without_telugu_still_fails_translation_guard(capsys) -> None:
+    source = "Please contact the clinic."
+    client = mock_client(source, source)
+
+    result = translate_text(source, client=client)
+
+    assert result.text == source
+    assert not result.machine_translated
+    assert result.needs_translation_review
+    assert "output contains no Telugu characters" in (result.review_reason or "")
 
 
 def test_translation_does_not_require_non_drug_latin_words() -> None:

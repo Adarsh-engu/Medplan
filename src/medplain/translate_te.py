@@ -84,6 +84,11 @@ _PROTECTED_UNITS = re.compile(
 )
 _DOCTOR_NAME = re.compile(r"\bDr\.?\s+[A-Z][A-Za-z'-]*", re.IGNORECASE)
 _DATE = re.compile(r"\b\d{1,4}(?:[/-]\d{1,2}){1,2}\b")
+_DURATION_ONLY = re.compile(
+    r"\s*x?\s*\d+(?:\s*/\s*\d+)?\s*(?:wks?|weeks?|days?|d|mos?|months?)?\s*",
+    re.IGNORECASE,
+)
+_PROTECTED_TOKEN = re.compile(r"⟦KEEP_[A-Z]+⟧")
 _TELUGU_NUMBER_WORDS = {
     "ఒకటి": 1,
     "రెండు": 2,
@@ -156,7 +161,9 @@ def _translation_failures(
     normalized_keep_words = {word.casefold() for word in keep_words}
     if not translated_text.strip():
         failures.append("translation is empty")
-    if not _TELUGU_CHARACTERS.search(translated_text):
+    if _needs_translation(source_text, keep_words) and not _TELUGU_CHARACTERS.search(
+        translated_text
+    ):
         failures.append("output contains no Telugu characters")
 
     source_digits = Counter(_DIGITS.findall(source_text))
@@ -245,6 +252,19 @@ def _mask_protected_terms(
         return token
 
     return pattern.sub(replace, source_text), replacements
+
+
+def _needs_translation(
+    source_text: str,
+    protected_terms: set[str] | frozenset[str] = frozenset(),
+) -> bool:
+    """Return whether any source prose remains after removing protected and numeric text."""
+    if _DURATION_ONLY.fullmatch(source_text):
+        return False
+    masked_source, _ = _mask_protected_terms(source_text, protected_terms)
+    remaining = _PROTECTED_TOKEN.sub(" ", masked_source)
+    remaining = re.sub(r"[\d\W_]+", " ", remaining)
+    return re.search(r"[A-Za-z]", remaining) is not None
 
 
 def _restore_protected_terms(
@@ -394,10 +414,12 @@ def translate_text(
     on_model_call: Callable[[], None] | None = None,
 ) -> TranslationResult:
     """Translate a single source sentence, retrying once if a guard check fails."""
-    if client is None:
-        client = create_model_client()
     all_protected_terms = set(protected_terms or set())
     all_protected_terms.update(keep_words or set())
+    if not _needs_translation(source_text, all_protected_terms):
+        return TranslationResult(source_text, False, False)
+    if client is None:
+        client = create_model_client()
     return _translate_one(
         source_text,
         keep_words=all_protected_terms,
@@ -500,6 +522,11 @@ def translate_plan_items(
 
     pending_sources: list[str] = []
     for phrase, source_jobs in jobs_by_source.items():
+        if not _needs_translation(phrase, protected_terms):
+            result = TranslationResult(phrase, False, False)
+            for job in source_jobs:
+                translated[job.key] = result
+            continue
         cached = _read_cached_translation(phrase)
         if cached is None:
             pending_sources.append(phrase)
