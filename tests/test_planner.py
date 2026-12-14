@@ -884,24 +884,24 @@ def test_combination_medication_keeps_parenthetical_name_and_tablet_count_dose()
 
     assert len(medications) == 2
     assert medications[0].name == "Iron + Folic acid (IFA)"
-    assert medications[0].dose == "1 tab"
+    assert medications[0].dose == "1 tablets"
     assert medications[1].name == "IFA (Iron 60 mg + Folic acid 500 mcg)"
-    assert medications[1].dose == "1 tab"
+    assert medications[1].dose == "1 tablets"
     for medication in medications:
         for opening, closing in (("(", ")"), ("[", "]"), ("{", "}")):
             assert medication.name.count(opening) == medication.name.count(closing)
 
 
 def test_common_tablet_capsule_sachet_puff_drop_and_unit_counts_are_doses() -> None:
-    for dose in (
-        "1 tablet",
-        "2 tabs",
-        "1 cap",
-        "2 capsules",
-        "1 sachet",
-        "2 puffs",
-        "1 drop",
-        "1 unit",
+    for dose, expected in (
+        ("1 tablet", "1 tablets"),
+        ("2 tabs", "2 tablets"),
+        ("1 cap", "1 cap"),
+        ("2 capsules", "2 capsules"),
+        ("1 sachet", "1 sachet"),
+        ("2 puffs", "2 puffs"),
+        ("1 drop", "1 drops"),
+        ("1 unit", "1 units"),
     ):
         parsed = parse_medication_segment(
             number_segments(f"Tab. Iron {dose} PO OD")[0],
@@ -909,7 +909,26 @@ def test_common_tablet_capsule_sachet_puff_drop_and_unit_counts_are_doses() -> N
         )
 
         assert parsed is not None
-        assert parsed.dose == dose
+        assert parsed.dose == expected
+
+
+def test_count_dose_preserves_full_number_and_uses_organizer_unit_spelling() -> None:
+    examples = (
+        ("Tab. Iron 1 tab PO OD", "1 tablets"),
+        ("Tab. Iron 3 tabs PO OD", "3 tablets"),
+        ("Sachet Cholecalciferol 60,000 IU weekly", "60000 IU"),
+        ("Inhaler Salbutamol 1 puff SOS", "1 puffs"),
+        ("Inj Insulin 10 units BD", "10 units"),
+        ("Inj Insulin 16 units BD", "16 units"),
+    )
+    for summary_line, expected_dose in examples:
+        parsed = parse_medication_segment(
+            number_segments(summary_line)[0],
+            in_medication_section=True,
+        )
+
+        assert parsed is not None
+        assert parsed.dose == expected_dose
 
 
 def test_medication_duration_parses_local_abbreviations_and_text() -> None:

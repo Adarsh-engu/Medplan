@@ -136,10 +136,7 @@ class _MedicationExtraction(_SegmentedItem):
             raise ValueError(
                 f"field 'name': resolved quote does not contain medication name {provided_name!r}"
             )
-        if (
-            provided_dose
-            and _normalize_whitespace(provided_dose).casefold() not in normalized_quote
-        ):
+        if provided_dose and not _dose_is_grounded(provided_dose, quote):
             raise ValueError(
                 f"field 'dose': resolved quote does not contain dose {provided_dose!r}"
             )
@@ -168,10 +165,7 @@ class _MedicationExtraction(_SegmentedItem):
             raise ValueError(
                 f"field 'name': resolved quote does not contain medication name {self.name!r}"
             )
-        if (
-            self.dose is not None
-            and _normalize_whitespace(self.dose).casefold() not in normalized_quote
-        ):
+        if self.dose is not None and not _dose_is_grounded(self.dose, quote):
             raise ValueError(f"field 'dose': resolved quote does not contain dose {self.dose!r}")
         if self.frequency is not None and not frequency_is_grounded(self.frequency, quote):
             raise ValueError(
@@ -752,8 +746,9 @@ def instruction_bearing_segment_ids(segments: list[Segment]) -> set[str]:
 
 _MEDICATION_NAME = re.compile(r"^\s*(?:[-*•]|\d+[.)])?\s*([A-Za-z][A-Za-z0-9-]*)")
 _MEDICATION_DOSE = re.compile(
-    r"\b\d+(?:/\d+)?(?:\.\d+)?\s*(?:mcg|mg|ml|iu|g|units?|"
-    r"tablets?|tabs?|capsules?|caps?|sachets?|puffs?|drops?)\b",
+    r"\b(?P<number>(?:\d{1,3}(?:,\d{3})+|\d+)(?:/\d+)?(?:\.\d+)?)\s*"
+    r"(?P<unit>mcg|mg|ml|iu|g|units?|tablets?|tabs?|capsules?|caps?|"
+    r"sachets?|puffs?|drops?)\b",
     re.IGNORECASE,
 )
 _MEDICATION_FORM = re.compile(
@@ -918,7 +913,43 @@ def _table_medication_name(segment: Segment) -> str | None:
 
 def _parse_medication_dose(segment_text: str) -> str | None:
     match = _medication_dose_match(segment_text)
-    return match.group(0) if match else None
+    return normalize_medication_dose(match.group(0)) if match else None
+
+
+def normalize_medication_dose(value: str | None) -> str | None:
+    """Keep the complete value and use organizer spelling for count-based doses."""
+    if value is None:
+        return None
+    match = _MEDICATION_DOSE.fullmatch(value.strip())
+    if match is None:
+        return value
+
+    number = match.group("number").replace(",", "")
+    unit = match.group("unit")
+    normalized_unit = unit.casefold()
+    if normalized_unit in {"tab", "tabs", "tablet", "tablets"}:
+        unit = "tablets"
+    elif normalized_unit in {"unit", "units"}:
+        unit = "units"
+    elif normalized_unit in {"puff", "puffs"}:
+        unit = "puffs"
+    elif normalized_unit in {"drop", "drops"}:
+        unit = "drops"
+    elif normalized_unit == "iu":
+        unit = "IU"
+    return f"{number} {unit}"
+
+
+def _dose_is_grounded(value: str, source_quote: str) -> bool:
+    normalized_value = normalize_medication_dose(value)
+    parsed_source_dose = _parse_medication_dose(source_quote)
+    if (
+        normalized_value is not None
+        and normalized_value.casefold() == (parsed_source_dose or "").casefold()
+    ):
+        return True
+    normalized_quote = _normalize_whitespace(source_quote).casefold()
+    return _normalize_whitespace(value).casefold() in normalized_quote
 
 
 def _bracket_stack(text: str) -> list[str] | None:
@@ -1130,7 +1161,7 @@ def parse_medication_segment(
     if form_prefix is None and not in_medication_section and not name[0].isupper():
         return None
 
-    dose = dose_match.group(0) if dose_match else None
+    dose = normalize_medication_dose(dose_match.group(0)) if dose_match else None
     duration_text, duration_days = _parse_medication_duration(text)
     route = route_match.group(0) if route_match else None
 

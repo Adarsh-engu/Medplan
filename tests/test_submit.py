@@ -119,6 +119,30 @@ def test_prediction_mapping_includes_organiser_fields_and_readability() -> None:
     assert isinstance(prediction["readability"]["score"], float)
 
 
+@pytest.mark.parametrize(
+    ("source_dose", "expected_dose"),
+    (
+        ("1 tab", "1 tablets"),
+        ("3 tabs", "3 tablets"),
+        ("60,000 IU", "60000 IU"),
+        ("1 puff", "1 puffs"),
+        ("10 units", "10 units"),
+    ),
+)
+def test_submission_dose_mapping_uses_organizer_count_spelling(
+    source_dose: str,
+    expected_dose: str,
+) -> None:
+    source = mapping_summary()
+    plan = plan_for(source)
+    medication = plan.medications[0].model_copy(update={"dose": source_dose})
+    plan = plan.model_copy(update={"medications": [medication]})
+
+    prediction = submit._prediction_object("H2S-001", source, plan, "", "")
+
+    assert prediction["care_plan"]["medicines"][0]["dose"] == expected_dose
+
+
 def test_prediction_mapping_drops_follow_ups_without_real_dates() -> None:
     source = mapping_summary()
     plan = plan_for(source)

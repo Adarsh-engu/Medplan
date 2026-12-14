@@ -12,7 +12,7 @@ from typing import Any
 
 from medplain.model import create_model_client
 from medplain.organizer_data import load_summary, load_summary_ids
-from medplain.planner import NeedsReview, extract_care_plan
+from medplain.planner import NeedsReview, extract_care_plan, normalize_medication_dose
 from medplain.render_english import render_english
 from medplain.render_telugu import render_telugu
 from medplain.schema import CarePlan, Medication
@@ -193,7 +193,7 @@ def _prediction_object(
         medicines.append(
             {
                 "name": medication.name,
-                "dose": medication.dose or "",
+                "dose": normalize_medication_dose(medication.dose) or "",
                 "frequency": medication.frequency or "",
                 "timing": (
                     "with food"
