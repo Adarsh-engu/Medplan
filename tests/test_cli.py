@@ -133,6 +133,7 @@ def test_run_prints_selected_model_and_includes_it_in_plan_json(
     )
     assert json.loads(json_text)["model"] == "gemini 3.5-flash key 2"
     assert "Translation model calls: 4; cache hits: 7" in output
+    assert "Gemini generation cache: 0 hits; 0 misses" in output
 
 
 def test_cli_loads_project_env_for_router_without_overriding_process_env(

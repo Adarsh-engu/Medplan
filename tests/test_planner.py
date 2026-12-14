@@ -956,7 +956,16 @@ def test_medication_duration_parses_local_abbreviations_and_text() -> None:
         ("x 7/7", "1 week", 7),
         ("x 1/52", "1 week", 7),
         ("x 5 days", "5 days", 5),
+        ("x 2 wks", "2 weeks", 14),
+        ("x 3 months", "3 months", 90),
+        ("for 6 months", "6 months", 180),
+        ("x 1 yr", "1 year", 365),
+        ("1 year", "1 year", 365),
         ("till review", "till review", None),
+        ("till next visit", "till review", None),
+        ("until the next visit", "till review", None),
+        ("till next review", "till review", None),
+        ("life long", "lifelong", None),
         ("lifelong", "lifelong", None),
     ):
         parsed = parse_medication_segment(

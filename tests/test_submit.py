@@ -120,6 +120,31 @@ def test_prediction_mapping_includes_organiser_fields_and_readability() -> None:
 
 
 @pytest.mark.parametrize(
+    ("duration_text", "duration_days", "expected_duration"),
+    (
+        ("3 months", 90, "3 months"),
+        ("until the next visit", None, "till review"),
+        ("life long", None, "lifelong"),
+    ),
+)
+def test_submission_duration_matches_organizer_duration_categories(
+    duration_text: str,
+    duration_days: int | None,
+    expected_duration: str,
+) -> None:
+    source = mapping_summary()
+    plan = plan_for(source)
+    medication = plan.medications[0].model_copy(
+        update={"duration_text": duration_text, "duration_days": duration_days}
+    )
+    plan = plan.model_copy(update={"medications": [medication]})
+
+    prediction = submit._prediction_object("H2S-001", source, plan, "", "")
+
+    assert prediction["care_plan"]["medicines"][0]["duration"] == expected_duration
+
+
+@pytest.mark.parametrize(
     ("source_dose", "expected_dose"),
     (
         ("1 tab", "1 tablets"),
@@ -662,7 +687,7 @@ def test_rate_limit_exhaustion_writes_minimal_fallback_object(
     status_request = httpx.Request("POST", "https://provider.test/v1/chat/completions")
     rate_limit = APIStatusError(
         "rate limited",
-        response=httpx.Response(429, request=status_request),
+        response=httpx.Response(429, request=status_request, headers={"Retry-After": "0"}),
         body=None,
     )
     mocked_client = MagicMock()
@@ -681,7 +706,8 @@ def test_rate_limit_exhaustion_writes_minimal_fallback_object(
 
     prediction = json.loads(destination.read_text(encoding="utf-8"))
     assert prediction == submit._minimal_prediction("H2S-001")
-    assert mocked_client.chat.completions.create.call_count == 6
+    assert mocked_client.chat.completions.create.call_count == 3
+    assert router.key_states[("gemini", 1)].dropped
 
 
 def test_strict_export_runs_full_checker_and_returns_nonzero_on_failure(

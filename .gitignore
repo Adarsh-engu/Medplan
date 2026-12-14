@@ -5,6 +5,7 @@ __pycache__/
 out.txt
 src/medplain.egg-info/
 data/
+.cache/gemini/
 .cache/
 med.rar
 samples/

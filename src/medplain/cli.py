@@ -127,6 +127,7 @@ def main(argv: list[str] | None = None) -> int:
         print("(unavailable: no validated care plan)")
         print("FLAGGED (needs review; no validated plan to check)")
         print("Translation model calls: 0; cache hits: 0")
+        _print_gemini_cache_stats(client)
         return 1
 
     plan_data = result.model_dump()
@@ -171,7 +172,14 @@ def main(argv: list[str] | None = None) -> int:
         f"{getattr(translations, 'model_calls', 0)}; "
         f"cache hits: {getattr(translations, 'cache_hits', 0)}"
     )
+    _print_gemini_cache_stats(client)
     return 0 if reports_verified else 1
+
+
+def _print_gemini_cache_stats(client: object) -> None:
+    hits = getattr(client, "gemini_cache_hits", 0)
+    misses = getattr(client, "gemini_cache_misses", 0)
+    print(f"Gemini generation cache: {hits} hits; {misses} misses")
 
 
 def _print_report(report: FaithfulnessReport) -> None:

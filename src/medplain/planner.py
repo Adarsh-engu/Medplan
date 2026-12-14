@@ -792,10 +792,13 @@ _MEDICATION_ROUTE = re.compile(
 )
 _MEDICATION_DURATION = re.compile(
     r"\bx\s*(?P<ratio_value>\d+)\s*/\s*(?P<ratio_base>\d+)\b|"
-    r"\bx\s*(?P<x_value>\d+|one)\s*(?P<x_unit>weeks?|days?)\b|"
-    r"\bfor\s+(?P<for_value>\d+|one)\s+(?P<for_unit>weeks?|days?)\b|"
-    r"\b(?P<standalone_value>one)\s+(?P<standalone_unit>weeks?|days?)\b|"
-    r"\b(?:till|until)\s+review\b|\blifelong\b",
+    r"\bx\s*(?P<x_value>\d+|one)\s*(?P<x_unit>weeks?|wks?|days?|months?|mos?|years?|yrs?)\b|"
+    r"\bfor\s+(?P<for_value>\d+|one)\s+"
+    r"(?P<for_unit>weeks?|wks?|days?|months?|mos?|years?|yrs?)\b|"
+    r"\b(?P<standalone_value>\d+|one)\s+"
+    r"(?P<standalone_unit>weeks?|wks?|days?|months?|mos?|years?|yrs?)\b|"
+    r"\b(?:till|until)\s+(?:the\s+)?(?:next\s+)?(?:visit|review)\b|"
+    r"\blife\s*long\b",
     re.IGNORECASE,
 )
 _RUN_ON_MEDICATION_DELIMITER = re.compile(
@@ -1012,12 +1015,23 @@ def _parse_medication_duration(segment_text: str) -> tuple[str | None, int | Non
     unit = match.group("x_unit") or match.group("for_unit") or match.group("standalone_unit")
     if value_text is not None and unit is not None:
         value = 1 if value_text.casefold() == "one" else int(value_text)
-        singular_unit = unit.casefold().rstrip("s")
-        days = value * 7 if singular_unit == "week" else value
+        normalized_unit = unit.casefold()
+        if normalized_unit.startswith(("wk", "week")):
+            singular_unit = "week"
+            days = value * 7
+        elif normalized_unit.startswith("d"):
+            singular_unit = "day"
+            days = value
+        elif normalized_unit.startswith(("mo", "month")):
+            singular_unit = "month"
+            days = value * 30
+        else:
+            singular_unit = "year"
+            days = value * 365
         return f"{value} {singular_unit}{'' if value == 1 else 's'}", days
 
     text = match.group(0).casefold()
-    if text == "lifelong":
+    if re.fullmatch(r"life\s*long", text):
         return "lifelong", None
     return "till review", None
 

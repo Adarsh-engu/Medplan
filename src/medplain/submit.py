@@ -51,6 +51,11 @@ _DISCHARGE_DATE_CONTEXT = re.compile(
     re.IGNORECASE,
 )
 _RELATIVE_FOLLOW_UP = re.compile(r"\b(?:after|in)\s+(\d+)\s+(day|week)s?\b", re.IGNORECASE)
+_TILL_REVIEW_DURATION = re.compile(
+    r"\b(?:till|until)\s+(?:the\s+)?(?:next\s+)?(?:visit|review)\b",
+    re.IGNORECASE,
+)
+_LIFELONG_DURATION = re.compile(r"\blife\s*long\b", re.IGNORECASE)
 _DOCTOR_NAME = re.compile(r"\bDr\.?\s+[A-Z][A-Za-z'.-]*")
 _ACTIVITY_OR_INSTRUCTIONS = re.compile(
     r"^\s*(?P<label>ACTIVITY\s+AND\s+LIMITATIONS|DISCHARGE\s+INSTRUCTIONS)"
@@ -170,6 +175,20 @@ def _medication_how_to_take(medication: Medication) -> str:
     return " ".join(parts).rstrip(".") + "."
 
 
+def _submission_duration(medication: Medication) -> str:
+    """Map parsed durations to the organiser's day or categorical duration forms."""
+    duration_text = medication.duration_text
+    if duration_text:
+        if _TILL_REVIEW_DURATION.search(duration_text):
+            return "till review"
+        if _LIFELONG_DURATION.search(duration_text):
+            return "lifelong"
+        return duration_text
+    if medication.duration_days is not None:
+        return f"{medication.duration_days} days"
+    return ""
+
+
 def _flesch_kincaid_grade(text: str) -> float:
     words = [word for word in _WORD.findall(text) if any(char.isalpha() for char in word)]
     if not words:
@@ -201,9 +220,7 @@ def _prediction_object(
 ) -> dict[str, Any]:
     medicines = []
     for medication in plan.medications:
-        duration = medication.duration_text or (
-            f"{medication.duration_days} days" if medication.duration_days is not None else ""
-        )
+        duration = _submission_duration(medication)
         medicines.append(
             {
                 "name": medication.name,
@@ -536,6 +553,12 @@ def _build_prediction(summary_id: str, client: Any) -> dict[str, Any]:
     return prediction
 
 
+def _print_gemini_cache_stats(client: Any | None) -> None:
+    hits = getattr(client, "gemini_cache_hits", 0)
+    misses = getattr(client, "gemini_cache_misses", 0)
+    print(f"Gemini generation cache: {hits} hits; {misses} misses")
+
+
 def _read_existing_predictions(
     path: Path,
     expected_ids: set[str],
@@ -617,6 +640,7 @@ def export_submission(
         pending_ids = pending_ids[:limit]
     resumed = len(existing_ids)
     failed = 0
+    client: Any | None = None
 
     if pending_ids:
         try:
@@ -665,12 +689,14 @@ def export_submission(
                 print(f"Strict submission check failed: {error}", file=sys.stderr)
             processed = len(pending_ids)
             print(f"processed={processed} failed={failed} resumed={resumed}")
+            _print_gemini_cache_stats(client)
             return 1
         if strict:
             print(f"Strict submission check passed: {output_path}")
 
     processed = len(pending_ids)
     print(f"processed={processed} failed={failed} resumed={resumed}")
+    _print_gemini_cache_stats(client)
     return 0
 
 
