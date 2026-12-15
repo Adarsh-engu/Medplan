@@ -766,13 +766,13 @@ def instruction_bearing_segment_ids(segments: list[Segment]) -> set[str]:
 
 _MEDICATION_NAME = re.compile(r"^\s*(?:[-*•]|\d+[.)])?\s*([A-Za-z][A-Za-z0-9-]*)")
 _MEDICATION_SCHEDULE_DOSE = re.compile(
-    r"(?P<schedule>\d+-\d+-\d+)\s*(?P<unit>iu|units?)\b",
+    r"(?P<schedule>\d+-\d+-\d+)\s*(?P<unit>iu|units?|(?<!\w)u)\b",
     re.IGNORECASE,
 )
 _MEDICATION_DOSE = re.compile(
     r"\b(?P<number>(?:\d{1,3}(?:,\d{3})+|\d+)(?:/\d+)?(?:\.\d+)?)\s*"
     r"(?P<unit>mcg|mg|ml|iu|g|units?|tablets?|tabs?|capsules?|caps?|"
-    r"sachets?|puffs?|drops?)\b",
+    r"sachets?|puffs?|drops?|(?<!\w)u)\b",
     re.IGNORECASE,
 )
 _MEDICATION_FORM = re.compile(
@@ -1071,6 +1071,8 @@ def normalize_medication_dose(value: str | None) -> str | None:
         unit = "drops"
     elif normalized_unit == "iu":
         unit = "IU"
+    elif normalized_unit == "u":
+        unit = "units"
     return f"{number} {unit}"
 
 

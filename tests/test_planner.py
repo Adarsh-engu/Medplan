@@ -373,6 +373,26 @@ def test_insulin_rows_keep_type_qualifiers_and_have_distinct_names() -> None:
     ]
 
 
+def test_standalone_u_is_normalized_to_units_for_insulin_doses() -> None:
+    insulin = parse_medication_segment(
+        number_segments("Inj. Insulin Glargine 18 U SC at bedtime")[0]
+    )
+    scheduled = parse_medication_segment(number_segments("Inj. Human Mixtard 30 6-4-6 U SC")[0])
+    measured = parse_medication_segment(number_segments("Tab Metformin 500 mg OD")[0])
+    international_units = parse_medication_segment(number_segments("Inj. Insulin 10 IU OD")[0])
+
+    assert insulin is not None and insulin.dose == "18 units"
+    assert scheduled is not None
+    assert scheduled.dose == "6-4-6 units"
+    assert scheduled.frequency == "three times daily"
+    assert measured is not None and measured.dose == "500 mg"
+    assert international_units is not None and international_units.dose == "10 IU"
+
+
+def test_u_inside_usual_is_not_a_dose_unit() -> None:
+    assert _medication_dose_match("Inj. Insulin 18 usual") is None
+
+
 def test_single_insulin_name_and_non_insulin_name_are_preserved() -> None:
     insulin = parse_medication_segment(number_segments("Inj. Insulin glargine 16 units OD")[0])
     non_insulin = parse_medication_segment(number_segments("Tab Metformin 500 mg OD")[0])
