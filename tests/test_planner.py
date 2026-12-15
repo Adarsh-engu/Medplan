@@ -393,6 +393,33 @@ def test_u_inside_usual_is_not_a_dose_unit() -> None:
     assert _medication_dose_match("Inj. Insulin 18 usual") is None
 
 
+def test_inhaler_puff_count_takes_precedence_over_canister_strength() -> None:
+    source = (
+        "3) MDI Asthalin 100 mcg 2 puffs SOS for breathlessness / wheeze "
+        "(not more than 8 puffs in 24 h)"
+    )
+    parsed = parse_medication_segment(number_segments(source)[0])
+
+    assert parsed is not None
+    assert parsed.dose == "2 puffs"
+
+
+def test_inhaler_without_puff_count_keeps_canister_strength() -> None:
+    parsed = parse_medication_segment(number_segments("MDI Asthalin 100 mcg SOS")[0])
+
+    assert parsed is not None
+    assert parsed.dose == "100 mcg"
+
+
+def test_puff_count_does_not_override_tablet_dose() -> None:
+    parsed = parse_medication_segment(
+        number_segments("Tab. Salbutamol 4 mg, use 1 puff if needed")[0]
+    )
+
+    assert parsed is not None
+    assert parsed.dose == "4 mg"
+
+
 def test_single_insulin_name_and_non_insulin_name_are_preserved() -> None:
     insulin = parse_medication_segment(number_segments("Inj. Insulin glargine 16 units OD")[0])
     non_insulin = parse_medication_segment(number_segments("Tab Metformin 500 mg OD")[0])
@@ -477,6 +504,28 @@ def test_taper_with_frequency_words_totals_all_four_durations() -> None:
     assert parsed.dose == "40 mg then 30 mg then 20 mg then 10 mg"
     assert parsed.duration_text == "12 days"
     assert parsed.duration_days == 12
+
+
+def test_taper_with_fractional_first_duration_and_frequency_codes() -> None:
+    source = (
+        "T. Omnacortil 40 mg OD x 3/7 then 30 mg OD x 3 days "
+        "then 20 mg OD x 3 days then 10 mg OD x 3 days then stop"
+    )
+    parsed = parse_medication_segment(number_segments(source)[0])
+
+    assert parsed is not None
+    assert parsed.dose == "40 mg then 30 mg then 20 mg then 10 mg"
+    assert parsed.duration_text == "12 days"
+    assert parsed.duration_days == 12
+
+
+def test_single_fractional_duration_without_then_is_unchanged() -> None:
+    parsed = parse_medication_segment(number_segments("T. Prednisolone 40 mg OD x 3/7")[0])
+
+    assert parsed is not None
+    assert parsed.dose == "40 mg"
+    assert parsed.duration_text == "3 days"
+    assert parsed.duration_days == 3
 
 
 def test_single_course_without_then_is_unchanged() -> None:

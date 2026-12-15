@@ -76,6 +76,56 @@ def mapping_summary() -> str:
     )
 
 
+def test_plain_text_copy_share_detects_verbatim_advice_but_not_a_rewrite() -> None:
+    source_advice = "Call your clinician for persistent vomiting."
+
+    assert submit._plain_text_copy_share(source_advice, source_advice) > 0.30
+    assert (
+        submit._plain_text_copy_share(
+            source_advice,
+            "Contact the medical team if vomiting continues.",
+        )
+        < 0.30
+    )
+
+
+@pytest.mark.parametrize(
+    "continue_previous",
+    (True, False),
+)
+def test_plain_text_generation_handles_previous_medicines_flag(
+    continue_previous: bool,
+) -> None:
+    source = mapping_summary()
+    plan = plan_for(source).model_copy(update={"continue_previous_medications": continue_previous})
+    client = MagicMock()
+    client.chat.completions.create.return_value.choices[
+        0
+    ].message.content = "Your treatment is outlined below."
+
+    plain_text, _ = submit._generate_plain_text_en(source, plan, client)
+
+    sentence = "Continue the medicines you were already taking as before."
+    assert (sentence in plain_text) is continue_previous
+
+
+def test_plain_text_generation_retries_high_copy_share_once_and_returns_share() -> None:
+    source = mapping_summary()
+    plan = plan_for(source).model_copy(update={"continue_previous_medications": False})
+    client = MagicMock()
+    client.chat.completions.create.return_value.choices[0].message.content = source
+
+    plain_text, copy_share = submit._generate_plain_text_en(source, plan, client)
+
+    assert plain_text == source
+    assert copy_share > 0.30
+    assert client.chat.completions.create.call_count == 2
+    retry_prompt = client.chat.completions.create.call_args_list[1].kwargs["messages"][1]["content"]
+    assert "Your previous draft copied too much" in retry_prompt
+    prediction = submit._prediction_object("H2S-001", source, plan, plain_text, "", copy_share)
+    assert prediction["plain_text_en_copy_share"] == copy_share
+
+
 def test_prediction_mapping_includes_organiser_fields_and_readability() -> None:
     source = mapping_summary()
 

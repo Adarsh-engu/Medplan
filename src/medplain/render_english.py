@@ -63,6 +63,9 @@ def render_english(
         sections.append("\nInstructions")
         sections.extend(f"- {_sentence(instruction.text)}" for instruction in plan.instructions)
 
+    if plan.continue_previous_medications:
+        sections.append("\nContinue the medicines you were already taking as before.")
+
     patient_warnings = [warning for warning in plan.warnings if not warning.diagnostic]
     if patient_warnings:
         sections.append("\nWatch out for")

@@ -2,6 +2,7 @@
 
 import json
 import math
+import os
 import re
 import sys
 import time
@@ -63,7 +64,25 @@ _ACTIVITY_OR_INSTRUCTIONS = re.compile(
     re.IGNORECASE | re.MULTILINE,
 )
 _WORD = re.compile(r"[A-Za-z]+(?:['’][A-Za-z]+)*|\d+(?:\.\d+)?")
+_COPY_WORD = re.compile(r"[A-Za-z]+(?:['’][A-Za-z]+)*")
 _VOWEL_GROUP = re.compile(r"[aeiouy]+", re.IGNORECASE)
+_COPY_STOP_WORDS = frozenset(
+    """
+    a about after again all also am an and any are as at be because been before being between both
+    but by can could did do does doing down during each few for from further had has have having
+    he her here hers him his how i if in into is it its just me more most my no nor not of off on
+    once only or other our out over own same she should so some such than that the their them then
+    there these they this those through to too under until up very was we were what when where
+    which while who whom why will with would you your
+    """.split()
+)
+_PLAIN_TEXT_SYSTEM_PROMPT = """Rewrite the care-plan draft as clear, plain-language English.
+Advice lines must be rewritten in your own words, not reused from the discharge summary. No run
+of four or more consecutive words may be copied from the source. Preserve the medical meaning
+exactly: do not add, drop, or change any medical instruction or fact. Keep medication names,
+strengths, frequencies, routes, dates, warning symptoms, and action thresholds accurate. Do not
+name or guess the patient's previous medicines. Return only the rewritten plan text."""
+_PLAIN_TEXT_COPY_THRESHOLD = 0.30
 
 _TOP_LEVEL_KEYS = {
     "summary_id",
@@ -217,6 +236,7 @@ def _prediction_object(
     plan: CarePlan,
     plain_text_en: str,
     translation_text: str,
+    plain_text_copy_share: float | None = None,
 ) -> dict[str, Any]:
     medicines = []
     for medication in plan.medications:
@@ -274,7 +294,7 @@ def _prediction_object(
             }
         )
 
-    return {
+    prediction = {
         "summary_id": summary_id,
         "care_plan": {
             "medicines": medicines,
@@ -294,6 +314,91 @@ def _prediction_object(
             "score": _flesch_kincaid_grade(plain_text_en),
         },
     }
+    if plain_text_copy_share is not None:
+        prediction["plain_text_en_copy_share"] = plain_text_copy_share
+    return prediction
+
+
+def _content_words(text: str) -> list[str]:
+    return [
+        word.casefold()
+        for word in _COPY_WORD.findall(text)
+        if word.casefold() not in _COPY_STOP_WORDS
+    ]
+
+
+def _plain_text_copy_share(source_text: str, plain_text_en: str) -> float:
+    """Return the share of content words in four-word copied runs."""
+    source_words = _content_words(source_text)
+    text_words = _content_words(plain_text_en)
+    if not text_words:
+        return 0.0
+    source_runs = {tuple(source_words[index : index + 4]) for index in range(len(source_words) - 3)}
+    copied_indexes: set[int] = set()
+    for index in range(len(text_words) - 3):
+        if tuple(text_words[index : index + 4]) in source_runs:
+            copied_indexes.update(range(index, index + 4))
+    return len(copied_indexes) / len(text_words)
+
+
+def _ensure_previous_medicines_sentence(text: str, plan: CarePlan) -> str:
+    if not plan.continue_previous_medications:
+        return text
+    required_sentence = "Continue the medicines you were already taking as before."
+    normalized_text = " ".join(text.casefold().split())
+    normalized_sentence = " ".join(required_sentence.casefold().split())
+    if normalized_sentence in normalized_text:
+        return text
+    return f"{text.rstrip()}\n{required_sentence}" if text.strip() else required_sentence
+
+
+def _plain_text_prompt(source_text: str, draft: str, *, stricter: bool) -> str:
+    stricter_instruction = (
+        "\nYour previous draft copied too much from the source. Rewrite it again, changing every "
+        "advice line so no four consecutive words appear in the same order in the source. "
+        "Preserve every medical meaning exactly; do not add, drop, or alter instructions."
+        if stricter
+        else ""
+    )
+    return (
+        "Rewrite the draft based on the source summary. Preserve all facts and instructions "
+        "without adding or omitting anything."
+        f"{stricter_instruction}\n\nSource summary:\n{source_text}\n\n"
+        f"Care-plan draft:\n{draft}"
+    )
+
+
+def _generate_plain_text_en(
+    source_text: str,
+    plan: CarePlan,
+    client: Any,
+) -> tuple[str, float]:
+    """Generate rewritten plain English and measure its source-copy share."""
+    draft = render_english(plan)
+    model = os.getenv("LLM_MODEL", "llama3.1:8b")
+    plain_text = ""
+    copy_share = 0.0
+    for attempt in range(2):
+        response = client.chat.completions.create(
+            model=model,
+            messages=[
+                {"role": "system", "content": _PLAIN_TEXT_SYSTEM_PROMPT},
+                {
+                    "role": "user",
+                    "content": _plain_text_prompt(source_text, draft, stricter=attempt == 1),
+                },
+            ],
+            temperature=0,
+        )
+        content = response.choices[0].message.content
+        plain_text = content.strip() if isinstance(content, str) else ""
+        if not plain_text:
+            raise ValueError("plain-language generation returned empty text")
+        plain_text = _ensure_previous_medicines_sentence(plain_text, plan)
+        copy_share = _plain_text_copy_share(source_text, plain_text)
+        if copy_share <= _PLAIN_TEXT_COPY_THRESHOLD:
+            break
+    return plain_text, copy_share
 
 
 def _minimal_prediction(summary_id: str) -> dict[str, Any]:
@@ -381,6 +486,12 @@ def _prediction_errors(prediction: Any, expected_id: str | None = None) -> list[
         errors.append(f"summary_id does not match expected id {expected_id!r}")
     if not isinstance(prediction.get("plain_text_en"), str):
         errors.append("plain_text_en must be a string")
+    copy_share = prediction.get("plain_text_en_copy_share")
+    if copy_share is not None:
+        if isinstance(copy_share, bool) or not isinstance(copy_share, (int, float)):
+            errors.append("plain_text_en_copy_share must be a finite number between 0 and 1")
+        elif not math.isfinite(float(copy_share)) or not 0 <= copy_share <= 1:
+            errors.append("plain_text_en_copy_share must be a finite number between 0 and 1")
 
     care_plan = prediction.get("care_plan")
     errors.extend(_required_key_errors(care_plan, _CARE_PLAN_KEYS, "care_plan"))
@@ -544,9 +655,16 @@ def _build_prediction(summary_id: str, client: Any) -> dict[str, Any]:
     if isinstance(result, NeedsReview):
         raise ValueError(f"planner needs review: {result.reason or 'no validated care plan'}")
     translations = translate_plan_items(result, client=client)
-    english = render_english(result)
+    english, copy_share = _generate_plain_text_en(source_text, result, client)
     telugu = render_telugu(result, translations)
-    prediction = _prediction_object(summary_id, source_text, result, english, telugu)
+    prediction = _prediction_object(
+        summary_id,
+        source_text,
+        result,
+        english,
+        telugu,
+        plain_text_copy_share=(copy_share if copy_share > _PLAIN_TEXT_COPY_THRESHOLD else None),
+    )
     errors = _prediction_errors(prediction, summary_id)
     if errors:
         raise ValueError("; ".join(errors))

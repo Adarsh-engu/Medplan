@@ -775,17 +775,21 @@ _MEDICATION_DOSE = re.compile(
     r"sachets?|puffs?|drops?|(?<!\w)u)\b",
     re.IGNORECASE,
 )
+_INHALER_FORM_PREFIX = re.compile(
+    r"^\s*(?:[-*•]|\d+[.)])?\s*(?:mdi|inhalers?|rotacaps?|rotahalers?|dpi)\b",
+    re.IGNORECASE,
+)
 _MEDICATION_FORM = re.compile(
     r"^\s*(?:(?:[-*•]|\d+[.)])\s*)?"
     r"(?:tablets?|tabs?|t|capsules?|caps?|c|injections?|inj|syrups?|syp|"
     r"suspensions?|susp|ointments?|oint|drops?|nebulizers?|inhalers?|"
-    r"rotacaps?|respules?|creams?|puffs?|sachets?|mdi|eyes?)"
+    r"rotacaps?|rotahalers?|dpi|respules?|creams?|puffs?|sachets?|mdi|eyes?)"
     r"\.?(?:\s+|[:–—/-]\s*)",
     re.IGNORECASE,
 )
 _MEDICATION_DOSAGE_FORM = re.compile(
     r"\b(?:tablets?|tabs?|capsules?|caps?|syrups?|syp|injections?|inj|ointments?|oint|"
-    r"drops?|nebulizers?|inhalers?|rotacaps?|respules?|creams?|puffs?|"
+    r"drops?|nebulizers?|inhalers?|rotacaps?|rotahalers?|dpi|respules?|creams?|puffs?|"
     r"sachets?|mdi|long[- ]acting|extended[- ]release|sustained[- ]release)\b"
     r"|\b(?:t|c|cap|syp|inj|oint)\.(?=\s|$)",
     re.IGNORECASE,
@@ -1180,6 +1184,12 @@ def _has_balanced_brackets(text: str) -> bool:
 
 
 def _medication_dose_match(segment_text: str) -> re.Match[str] | None:
+    if _INHALER_FORM_PREFIX.match(segment_text):
+        for match in _MEDICATION_DOSE.finditer(segment_text):
+            prefix = re.sub(r"^\s*\d+[.)]\s*", "", segment_text[: match.start()])
+            if match.group("unit").casefold() in {"puff", "puffs"} and _bracket_stack(prefix) == []:
+                return match
+
     schedule_match = _MEDICATION_SCHEDULE_DOSE.search(segment_text)
     if schedule_match is not None:
         prefix = re.sub(r"^\s*\d+[.)]\s*", "", segment_text[: schedule_match.start()])
