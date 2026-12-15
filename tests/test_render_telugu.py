@@ -4,7 +4,7 @@ from pathlib import Path
 from medplain.check import check_faithfulness
 from medplain.render_english import render_english
 from medplain.render_telugu import render_telugu
-from medplain.schema import CarePlan
+from medplain.schema import CarePlan, QuotedText
 from medplain.telugu_terms import TELUGU_TERMS
 from medplain.translate_te import (
     TranslationResult,
@@ -152,6 +152,38 @@ def test_empty_telugu_sections_are_omitted_without_placeholders() -> None:
     assert "జాగ్రత్తగా ఉండండి" not in rendered
     assert "తదుపరి సందర్శన" not in rendered
     assert "రోజువారీ అలవాట్లు" not in rendered
+
+
+def test_telugu_renders_stop_medicine_reason_and_continue_section() -> None:
+    plan = discharge_plan()
+    stopped_medicine = QuotedText.model_validate(
+        {
+            "text": "Aspirin 81 mg",
+            "source_quote": "- Tab. Aspirin 81 mg - due to bleeding.",
+        },
+        context={"source_text": sample_text() + "\n- Tab. Aspirin 81 mg - due to bleeding."},
+    )
+    plan = plan.model_copy(
+        update={
+            "stop_medicines": [stopped_medicine],
+            "continue_previous_medications": True,
+        }
+    )
+    translations = {
+        "stop_medicine:0": TranslationResult(
+            "Aspirin 81 mg రక్తస్రావం కారణంగా ఆపండి.",
+            True,
+            False,
+        )
+    }
+
+    rendered = render_telugu(plan, translations)
+    english = render_english(plan)
+
+    assert "\nఆపాల్సిన మందులు\n- Aspirin 81 mg రక్తస్రావం కారణంగా ఆపండి." in rendered
+    assert "\nమునుపటి మందులు\n- ఇప్పటికే వాడుతున్న మందులను మునుపటిలాగే కొనసాగించండి." in rendered
+    assert "Aspirin 81 mg - due to bleeding." in english
+    assert "Continue previous medicines" in english
 
 
 def test_review_markers_are_not_rendered_in_patient_lines() -> None:

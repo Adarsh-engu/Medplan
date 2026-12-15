@@ -693,7 +693,7 @@ def _stopped_medicine_extractions(
                 _QuotedTextExtraction.model_validate(
                     {
                         "source_ids": [segment.id],
-                        "quote_override": medicine_text,
+                        "quote_override": segment.text,
                         "text": medicine_text,
                     },
                     context={"segments": segments_by_id},

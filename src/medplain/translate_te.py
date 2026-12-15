@@ -46,6 +46,11 @@ _TRANSLATION_PROMPT_VERSION = "spoken-direct-v1"
 _BATCH_PROMPT = "Translate each JSON array item in order:\n"
 
 _DIGITS = re.compile(r"\d+")
+_DOSE_MENTION = re.compile(
+    r"(?<![A-Za-z0-9])(?P<number>\d[\d,]*(?:\.\d+)?)\s*"
+    r"(?P<unit>mcg|μg|mg|kg|g|ml|iu|units?|puffs?|drops?)\b",
+    re.IGNORECASE,
+)
 _LATIN_WORDS = re.compile(r"[A-Za-z0-9]+(?:['’][A-Za-z0-9]+)*")
 _UNTRANSLATED_ENGLISH_TERMS = (
     "three times",
@@ -186,6 +191,25 @@ def _translation_failures(
             missing_digits.append(digit)
     if missing_digits:
         failures.append(f"missing source digits: {', '.join(missing_digits)}")
+
+    source_doses = {
+        (
+            match.group("number").replace(",", "").casefold(),
+            match.group("unit").casefold(),
+        )
+        for match in _DOSE_MENTION.finditer(source_text)
+    }
+    introduced_doses = [
+        match.group(0)
+        for match in _DOSE_MENTION.finditer(translated_text)
+        if (
+            match.group("number").replace(",", "").casefold(),
+            match.group("unit").casefold(),
+        )
+        not in source_doses
+    ]
+    if introduced_doses:
+        failures.append(f"introduced dose(s) not present in source: {', '.join(introduced_doses)}")
 
     retained_words = {
         word.casefold()
@@ -442,6 +466,7 @@ def translate_plan_items(
         for term in [
             *(medication.name for medication in plan.medications),
             *(medication.dose for medication in plan.medications),
+            *(item.text for item in plan.stop_medicines),
             *(keep_words or set()),
         ]
         if term
@@ -515,6 +540,8 @@ def translate_plan_items(
         translate_item("diet", diet.source_quote, index)
     for index, condition in enumerate(plan.condition_on_discharge):
         translate_item("condition_on_discharge", condition.source_quote, index)
+    for index, stopped_medicine in enumerate(plan.stop_medicines):
+        translate_item("stop_medicine", stopped_medicine.source_quote, index)
 
     jobs_by_source: dict[str, list[_TranslationJob]] = {}
     for job in jobs:

@@ -183,6 +183,39 @@ def test_plain_text_missing_medicine_name_triggers_retry() -> None:
     assert "- Metformin" in retry_prompt
 
 
+def test_plain_text_with_two_doses_for_one_medicine_triggers_retry() -> None:
+    source = mapping_summary()
+    plan = plan_for(source).model_copy(update={"continue_previous_medications": False})
+    medication = plan.medications[0].model_copy(
+        update={
+            "name": "Spironolactone",
+            "dose": "25 mg",
+            "frequency": "once daily",
+            "source_quote": "Spironolactone 25 mg once daily.",
+        }
+    )
+    plan = plan.model_copy(update={"medications": [medication]})
+    conflicting_text = (
+        "Spironolactone 2.5 mg, not 25 mg. Take once daily for one week. Review on 01/02/2026."
+    )
+    clean_text = "Spironolactone 25 mg once daily for one week. Review on 01/02/2026."
+    client = MagicMock()
+    client.chat.completions.create.side_effect = [
+        SimpleNamespace(
+            choices=[SimpleNamespace(message=SimpleNamespace(content=conflicting_text))]
+        ),
+        SimpleNamespace(choices=[SimpleNamespace(message=SimpleNamespace(content=clean_text))]),
+    ]
+
+    assert submit._medicine_dose_conflicts(plan, conflicting_text)
+    plain_text, _, _, missing_items = submit._generate_plain_text_en(source, plan, client)
+
+    assert plain_text == clean_text
+    assert submit._medicine_dose_conflicts(plan, plain_text) == []
+    assert missing_items == 0
+    assert client.chat.completions.create.call_count == 2
+
+
 def test_plain_text_high_grade_is_detected_and_recorded_after_retry() -> None:
     source = mapping_summary()
     plan = plan_for(source).model_copy(update={"continue_previous_medications": False})
@@ -236,6 +269,7 @@ def test_good_plain_text_passes_coverage_readability_and_copy_checks() -> None:
     assert copy_share <= 0.30
     assert grade <= 9
     assert missing_items == 0
+    assert submit._medicine_dose_conflicts(plan, plain_text) == []
     assert client.chat.completions.create.call_count == 1
 
 

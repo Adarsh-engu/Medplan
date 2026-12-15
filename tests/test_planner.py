@@ -976,7 +976,7 @@ def test_stopped_medicine_keeps_name_and_strength_but_not_reason() -> None:
 
     assert isinstance(result, CarePlan)
     assert [(item.text, item.source_quote) for item in result.stop_medicines] == [
-        ("Metformin 500 mg", "Metformin 500 mg")
+        ("Metformin 500 mg", "- Tab Metformin 500 mg - due to side effects.")
     ]
     assert [item.name for item in result.medications] == ["Amlodipine"]
 

@@ -1,5 +1,6 @@
 """Deterministic patient-friendly English rendering for care plans."""
 
+import re
 from collections.abc import Mapping
 
 from medplain.render_utils import strip_segment_citations
@@ -11,6 +12,11 @@ def _sentence(text: str) -> str:
     if text.endswith((".", "!", "?")):
         return text
     return f"{text}."
+
+
+def _stop_medicine_line(source_quote: str) -> str:
+    source_text = re.sub(r"^\s*(?:[-*•]|\d+[.)])\s*", "", source_quote)
+    return f"- {source_text}"
 
 
 def render_english(
@@ -63,8 +69,13 @@ def render_english(
         sections.append("\nInstructions")
         sections.extend(f"- {_sentence(instruction.text)}" for instruction in plan.instructions)
 
+    if plan.stop_medicines:
+        sections.append("\nMedicines to stop")
+        sections.extend(_stop_medicine_line(item.source_quote) for item in plan.stop_medicines)
+
     if plan.continue_previous_medications:
-        sections.append("\nContinue the medicines you were already taking as before.")
+        sections.append("\nContinue previous medicines")
+        sections.append("- Continue the medicines you were already taking as before.")
 
     patient_warnings = [warning for warning in plan.warnings if not warning.diagnostic]
     if patient_warnings:

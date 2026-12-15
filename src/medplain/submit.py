@@ -65,6 +65,11 @@ _ACTIVITY_OR_INSTRUCTIONS = re.compile(
 )
 _WORD = re.compile(r"[A-Za-z]+(?:['’][A-Za-z]+)*|\d+(?:\.\d+)?")
 _COPY_WORD = re.compile(r"[A-Za-z]+(?:['’][A-Za-z]+)*")
+_DOSE_MENTION = re.compile(
+    r"(?<![A-Za-z0-9])(?P<number>\d[\d,]*(?:\.\d+)?)\s*"
+    r"(?P<unit>mcg|μg|mg|kg|g|ml|iu|units?|u|tablets?|tabs?|capsules?|caps?|puffs?|drops?)\b",
+    re.IGNORECASE,
+)
 _VOWEL_GROUP = re.compile(r"[aeiouy]+", re.IGNORECASE)
 _COPY_STOP_WORDS = frozenset(
     """
@@ -84,8 +89,9 @@ strengths, frequencies, routes, dates, warning symptoms, and action thresholds a
 name or guess the patient's previous medicines. Every medicine name, dose, frequency, duration,
 and follow-up date listed in the structured details must appear exactly as written. Do not omit
 any medicine or date. Keep sentences short and plain, use common words, give one instruction per
-sentence, avoid long clauses, and aim for a Flesch-Kincaid grade of 8 or below. Return only the
-rewritten plan text."""
+sentence, avoid long clauses, and aim for a Flesch-Kincaid grade of 8 or below. Never state
+more than one distinct dose for the same medicine; do not include self-corrections or alternate
+doses. Return only the rewritten plan text."""
 _PLAIN_TEXT_COPY_THRESHOLD = 0.30
 _PLAIN_TEXT_GRADE_THRESHOLD = 9
 
@@ -356,6 +362,66 @@ def _plain_text_copy_share(source_text: str, plain_text_en: str) -> float:
     return len(copied_indexes) / len(text_words)
 
 
+def _dose_signature(match: re.Match[str]) -> tuple[str, str]:
+    number = match.group("number").replace(",", "").casefold()
+    unit = match.group("unit").casefold()
+    if unit in {"u", "unit"}:
+        unit = "units"
+    elif unit in {"tab", "tablet"}:
+        unit = "tablets"
+    elif unit in {"cap", "capsule"}:
+        unit = "capsules"
+    elif unit == "puff":
+        unit = "puffs"
+    elif unit == "drop":
+        unit = "drops"
+    elif unit == "μg":
+        unit = "mcg"
+    return number, unit
+
+
+def _medicine_dose_conflicts(plan: CarePlan, text: str) -> list[str]:
+    """Find doses near a medicine name that differ from its structured dose."""
+    medicines = [(medication.name, medication.dose or "") for medication in plan.medications]
+    for stopped in plan.stop_medicines:
+        dose = _DOSE_MENTION.search(stopped.text)
+        name = stopped.text[: dose.start()].strip() if dose else stopped.text.strip()
+        if name:
+            medicines.append((name, dose.group(0) if dose else ""))
+
+    mentions: list[tuple[int, int, str]] = []
+    for name, _ in medicines:
+        for match in re.finditer(rf"(?<!\w){re.escape(name)}(?!\w)", text, re.IGNORECASE):
+            mentions.append((match.start(), match.end(), name))
+    mentions.sort()
+
+    conflicts: list[str] = []
+    for start, end, name in mentions:
+        following_medicine = next(
+            (
+                other_start
+                for other_start, _, other_name in mentions
+                if other_start >= end and other_name.casefold() != name.casefold()
+            ),
+            len(text),
+        )
+        excerpt = text[start:following_medicine]
+        observed = {_dose_signature(match) for match in _DOSE_MENTION.finditer(excerpt)}
+        expected_doses = {
+            _dose_signature(match)
+            for medicine_name, dose in medicines
+            if medicine_name.casefold() == name.casefold()
+            for match in _DOSE_MENTION.finditer(dose)
+        }
+        unexpected = observed - expected_doses
+        if unexpected:
+            details = ", ".join(f"{number} {unit}" for number, unit in sorted(unexpected))
+            conflict = f"{name}: unexpected dose(s) {details}"
+            if conflict not in conflicts:
+                conflicts.append(conflict)
+    return conflicts
+
+
 def _ensure_previous_medicines_sentence(text: str, plan: CarePlan) -> str:
     if not plan.continue_previous_medications:
         return text
@@ -409,7 +475,8 @@ def _plain_text_prompt(
         "below exactly as written, especially all medicine names, doses, frequencies, durations, "
         "and follow-up dates. Use short, plain sentences, one instruction per sentence, and aim "
         "for a grade of 8 or below. Do not drop, add, or alter any medical meaning. No four "
-        "consecutive words may be copied from the source."
+        "consecutive words may be copied from the source. Never state a second or alternate "
+        "dose for a medicine; use only the dose listed for that medicine below."
         if stricter
         else ""
     )
@@ -436,6 +503,7 @@ def _generate_plain_text_en(
     copy_share = 0.0
     grade = 0.0
     missing_items: list[str] = []
+    dose_conflicts: list[str] = []
     for attempt in range(2):
         response = client.chat.completions.create(
             model=model,
@@ -461,12 +529,19 @@ def _generate_plain_text_en(
         copy_share = _plain_text_copy_share(source_text, plain_text)
         grade = _flesch_kincaid_grade(plain_text)
         missing_items = _plain_text_missing_items(plan, plain_text)
+        dose_conflicts = _medicine_dose_conflicts(plan, plain_text)
         if (
             copy_share <= _PLAIN_TEXT_COPY_THRESHOLD
             and grade <= _PLAIN_TEXT_GRADE_THRESHOLD
             and not missing_items
+            and not dose_conflicts
         ):
             break
+    if dose_conflicts:
+        raise ValueError(
+            "plain-text rewrite contains conflicting medicine doses after retry: "
+            + "; ".join(dose_conflicts)
+        )
     return plain_text, copy_share, grade, len(missing_items)
 
 
@@ -745,6 +820,12 @@ def _build_prediction(summary_id: str, client: Any) -> dict[str, Any]:
         client,
     )
     telugu = render_telugu(result, translations)
+    telugu_dose_conflicts = _medicine_dose_conflicts(result, telugu)
+    if telugu_dose_conflicts:
+        raise ValueError(
+            "Telugu text contains conflicting medicine doses after translation retry: "
+            + "; ".join(telugu_dose_conflicts)
+        )
     prediction = _prediction_object(
         summary_id,
         source_text,

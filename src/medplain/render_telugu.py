@@ -124,6 +124,20 @@ def render_telugu(
             else:
                 sections.append(f"- {name}{f' {dose}' if dose else ''}{purpose}.")
 
+    if plan.stop_medicines:
+        sections.append("\nఆపాల్సిన మందులు")
+        for index, item in enumerate(plan.stop_medicines):
+            translation = _get_translation(translations, "stop_medicine", index)
+            if translation is not None and not translation.needs_translation_review:
+                sections.append(f"- {translation.text}")
+            else:
+                source_line = re.sub(r"^\s*(?:[-*•]|\d+[.)])\s*", "", item.source_quote)
+                sections.append(f"- {item.text} మందును ఆపండి. ({source_line})")
+
+    if plan.continue_previous_medications:
+        sections.append("\nమునుపటి మందులు")
+        sections.append("- ఇప్పటికే వాడుతున్న మందులను మునుపటిలాగే కొనసాగించండి.")
+
     diagnosis = _get_translation(translations, "diagnosis_summary")
     if diagnosis is not None and not diagnosis.needs_translation_review:
         sections.insert(0, f"మీ ఆరోగ్యం: {diagnosis.text}")

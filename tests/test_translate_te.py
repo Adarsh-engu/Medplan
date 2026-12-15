@@ -517,6 +517,89 @@ def test_protected_drug_dose_unit_and_doctor_name_are_masked_and_restored() -> N
     assert "⟦KEEP_" not in telugu
 
 
+def test_stopped_medicine_translation_preserves_name_dose_and_reason() -> None:
+    from medplain.render_telugu import render_telugu
+    from medplain.schema import CarePlan
+
+    source = "Hypertension.\nPLEASE STOP:\n- Tab. Aspirin 81 mg - due to bleeding."
+    plan = CarePlan.model_validate(
+        {
+            "diagnosis_summary": {
+                "text": "Hypertension.",
+                "source_quote": "Hypertension.",
+            },
+            "medications": [],
+            "warnings": [],
+            "follow_ups": [],
+            "lifestyle_advice": [],
+            "stop_medicines": [
+                {
+                    "text": "Aspirin 81 mg",
+                    "source_quote": "- Tab. Aspirin 81 mg - due to bleeding.",
+                }
+            ],
+        },
+        context={"source_text": source},
+    )
+    prompts: list[str] = []
+    client = MagicMock()
+
+    def translate_batch(**kwargs: object) -> SimpleNamespace:
+        items = json.loads(str(kwargs["messages"][1]["content"]).split("\n", 1)[1])  # type: ignore[index]
+        prompts.extend(items)
+        outputs = []
+        for item in items:
+            if "Hypertension" in item:
+                outputs.append("అధిక రక్తపోటు.")
+            else:
+                token = re.search(r"⟦KEEP_[A-Z]+⟧", item)
+                assert token is not None
+                outputs.append(f"{token.group(0)} రక్తస్రావం కారణంగా ఆపండి.")
+        return SimpleNamespace(
+            choices=[SimpleNamespace(message=SimpleNamespace(content=json.dumps(outputs)))]
+        )
+
+    client.chat.completions.create.side_effect = translate_batch
+    translations = translate_plan_items(plan, client=client)
+    rendered = render_telugu(plan, translations)
+    stop_prompt = next(prompt for prompt in prompts if "bleeding" in prompt)
+
+    assert "Aspirin" not in stop_prompt
+    assert "81 mg" not in stop_prompt
+    assert "due to bleeding" in stop_prompt
+    assert "ఆపాల్సిన మందులు" in rendered
+    assert "Aspirin 81 mg" in rendered
+    assert "రక్తస్రావం కారణంగా" in rendered
+
+
+def test_translation_retries_when_it_introduces_a_second_medicine_dose() -> None:
+    from medplain.translate_te import translate_text
+
+    client = MagicMock()
+    client.chat.completions.create.side_effect = [
+        SimpleNamespace(
+            choices=[
+                SimpleNamespace(message=SimpleNamespace(content="⟦KEEP_A⟧ 2.5 mg కాదు, ⟦KEEP_B⟧."))
+            ]
+        ),
+        SimpleNamespace(
+            choices=[SimpleNamespace(message=SimpleNamespace(content="⟦KEEP_A⟧ ⟦KEEP_B⟧ తీసుకోండి."))]
+        ),
+    ]
+
+    result = translate_text(
+        "Spironolactone 25 mg daily.",
+        protected_terms={"Spironolactone", "25 mg"},
+        client=client,
+    )
+
+    assert result.machine_translated
+    assert not result.needs_translation_review
+    assert "2.5 mg" not in result.text
+    assert "Spironolactone 25 mg" in result.text
+    assert client.chat.completions.create.call_count == 2
+
+
 def test_unlisted_medication_phrases_and_all_plan_sections_are_translated() -> None:
     from medplain.render_telugu import render_telugu
     from medplain.schema import CarePlan
