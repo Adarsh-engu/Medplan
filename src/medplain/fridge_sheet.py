@@ -24,6 +24,9 @@ from reportlab.platypus import (
     TableStyle,
 )
 
+from medplain import review
+from medplain.check import check_faithfulness
+from medplain.render_english import render_english
 from medplain.schema import CarePlan, FollowUp, Medication
 
 _PATIENT_NAME = re.compile(r"^\s*(?:patient|name)\s*[:\-]\s*([^|\r\n]+)", re.I | re.M)
@@ -435,6 +438,7 @@ def _make_story(
     *,
     include_telugu: bool,
     cell_padding: float,
+    review_attribution: str = "",
 ) -> list[Any]:
     styles = _styles()
     patient, hospital = _patient_and_hospital(source_text)
@@ -448,6 +452,8 @@ def _make_story(
             styles["subtitle"],
         ),
     ]
+    if review_attribution:
+        story.append(Paragraph(_escape(review_attribution), styles["small"]))
 
     story.append(Paragraph("Medicine schedule / మందుల సమయాలు", styles["heading"]))
     if plan.medications:
@@ -513,7 +519,15 @@ def _make_story(
     else:
         story.append(Paragraph("No discharge medicines listed.", styles["small"]))
 
-    stopped = [item.text for item in plan.stop_medicines if item.text.strip()]
+    stopped = [
+        re.sub(
+            r"^\s*(?:[-*•]|\d+[.)])\s*",
+            "",
+            item.source_quote,
+        ).strip()
+        for item in plan.stop_medicines
+        if item.text.strip()
+    ]
     if stopped:
         story.extend(
             [
@@ -523,6 +537,14 @@ def _make_story(
                     styles["small"],
                 ),
             ]
+        )
+    if plan.continue_previous_medications:
+        story.append(
+            Paragraph(
+                "Continue the medicines you were already taking as before. "
+                "/ ఇప్పటికే వాడుతున్న మందులను మునుపటిలాగే కొనసాగించండి.",
+                styles["small"],
+            )
         )
 
     warnings = [item.text for item in plan.warnings if not item.diagnostic]
@@ -588,6 +610,7 @@ def _build_pdf(
     *,
     include_telugu: bool,
     cell_padding: float,
+    review_attribution: str = "",
 ) -> tuple[bytes, int]:
     story = _make_story(
         plan,
@@ -596,6 +619,7 @@ def _build_pdf(
         generated_on,
         include_telugu=include_telugu,
         cell_padding=cell_padding,
+        review_attribution=review_attribution,
     )
     output = BytesIO()
     page_count = 0
@@ -636,9 +660,20 @@ def build_fridge_sheet_pdf(
     summary_id: str,
     *,
     generated_on: date | None = None,
+    review_attribution: str = "",
+    review_flags: tuple[str, ...] = (),
 ) -> bytes:
     """Build a single-page A4 PDF without making any model calls."""
     generated_on = generated_on or date.today()
+    report = check_faithfulness(plan, render_english(plan), source_text)
+    flags = tuple(dict.fromkeys((*review.report_flags(report), *review_flags)))
+    record = review.authorize_export(
+        summary_id,
+        flags,
+        review_path=review.REVIEW_LOG_PATH,
+        pending_path=review.PENDING_REVIEW_PATH,
+    )
+    notice = review_attribution or review.review_attribution(record)
     for include_telugu, padding in ((True, 2.0), (True, 0.7), (False, 0.7)):
         pdf, page_count = _build_pdf(
             plan,
@@ -647,6 +682,7 @@ def build_fridge_sheet_pdf(
             generated_on,
             include_telugu=include_telugu,
             cell_padding=padding,
+            review_attribution=notice,
         )
         if page_count == 1:
             return pdf

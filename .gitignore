@@ -7,6 +7,8 @@ src/medplain.egg-info/
 data/
 .cache/gemini/
 .cache/
+reviews.jsonl
+reviews.jsonl.tmp
 med.rar
 samples/
 dev_predictions.jsonl

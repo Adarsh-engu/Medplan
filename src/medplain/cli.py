@@ -7,8 +7,9 @@ from pathlib import Path
 
 from dotenv import load_dotenv
 
+from medplain import review
 from medplain.check import FaithfulnessReport, check_faithfulness
-from medplain.fridge_sheet import build_fridge_sheet_pdf
+from medplain.fridge_sheet import build_fridge_sheet_pdf, summary_id_from_text
 from medplain.model import ModelUnavailableError, create_model_client
 from medplain.planner import NeedsReview, extract_care_plan
 from medplain.render_english import render_english
@@ -69,7 +70,27 @@ def main(argv: list[str] | None = None) -> int:
         action="store_true",
         help="run the full organiser format check after export",
     )
+    review_command = commands.add_parser("review", help="record a human review for a flagged plan")
+    review_command.add_argument("--id", required=True, help="summary ID shown with the flag")
+    review_command.add_argument("--reviewer", required=True, help="reviewer's name")
+    review_command.add_argument("--note", required=True, help="review note")
     args = parser.parse_args(argv)
+    if args.command == "review":
+        try:
+            record = review.append_review_record(
+                args.id,
+                args.reviewer,
+                args.note,
+                review_path=review.REVIEW_LOG_PATH,
+                pending_path=review.PENDING_REVIEW_PATH,
+            )
+        except (OSError, ValueError) as error:
+            print(f"Could not record review: {error}", file=sys.stderr)
+            return 1
+        print(f"Recorded review for {record.id} by {record.reviewer} at {record.timestamp}")
+        print("Flagged: " + "; ".join(record.flagged))
+        print("Note: " + record.note)
+        return 0
     if args.command == "submit":
         if args.check:
             if args.file is None:
@@ -101,6 +122,7 @@ def main(argv: list[str] | None = None) -> int:
         parser.error("--translate requires --lang te")
 
     source_text = args.summary.read_text(encoding="utf-8")
+    summary_id = summary_id_from_text(source_text, args.summary.stem)
     client = create_model_client()
     try:
         if args.debug:
@@ -133,14 +155,6 @@ def main(argv: list[str] | None = None) -> int:
     plan_data = result.model_dump()
     plan_data["model"] = model_label
     print(json.dumps(plan_data, ensure_ascii=False, indent=2))
-    if args.fridge is not None:
-        try:
-            args.fridge.parent.mkdir(parents=True, exist_ok=True)
-            args.fridge.write_bytes(build_fridge_sheet_pdf(result, source_text, args.summary.stem))
-        except (OSError, RuntimeError, ValueError) as error:
-            print(f"Could not write fridge sheet: {error}", file=sys.stderr)
-            return 1
-        print(f"Fridge sheet: {args.fridge}")
     try:
         translations = translate_plan_items(result, client=client) if args.lang == "te" else None
     except ModelUnavailableError as error:
@@ -148,11 +162,8 @@ def main(argv: list[str] | None = None) -> int:
         return 1
     english_render = render_english(result, translations)
     english_report = check_faithfulness(result, english_render, source_text)
-    print("\nEnglish render")
-    print(english_render)
-    _print_report(english_report)
-
-    reports_verified = english_report.verified
+    reports = [english_report]
+    telugu_render: str | None = None
     if args.lang == "te":
         telugu_render = render_telugu(result, translations)
         telugu_report = check_faithfulness(
@@ -162,10 +173,75 @@ def main(argv: list[str] | None = None) -> int:
             check_text_fields=False,
             translation_review_reasons=translation_review_reasons(translations),
         )
+        reports.append(telugu_report)
+
+    reports_verified = all(report.verified for report in reports)
+    flags = tuple(dict.fromkeys(flag for report in reports for flag in review.report_flags(report)))
+    review_record = None
+    if not reports_verified and not flags:
+        flags = ("Faithfulness report is not verified.",)
+    try:
+        review_record = review.authorize_export(
+            summary_id,
+            flags,
+            review_path=review.REVIEW_LOG_PATH,
+            pending_path=review.PENDING_REVIEW_PATH,
+        )
+    except review.HumanReviewRequired as error:
+        _print_report(english_report)
+        if args.lang == "te":
+            _print_report(telugu_report)
+        print(str(error), file=sys.stderr)
+        print(
+            f"Record a review with: python -m medplain review --id {summary_id} "
+            '--reviewer "name" --note "..."',
+            file=sys.stderr,
+        )
+        print(
+            "Translation model calls: "
+            f"{getattr(translations, 'model_calls', 0)}; "
+            f"cache hits: {getattr(translations, 'cache_hits', 0)}"
+        )
+        _print_gemini_cache_stats(client)
+        return 1
+    except (OSError, ValueError) as error:
+        print(f"Human review gate failed: {error}", file=sys.stderr)
+        return 1
+
+    if review_record is not None:
+        print(review.review_attribution(review_record))
+
+    if args.fridge is not None:
+        try:
+            args.fridge.parent.mkdir(parents=True, exist_ok=True)
+            fridge_options = (
+                {
+                    "review_attribution": review.review_attribution(review_record),
+                    "review_flags": flags,
+                }
+                if review_record is not None
+                else {}
+            )
+            args.fridge.write_bytes(
+                build_fridge_sheet_pdf(
+                    result,
+                    source_text,
+                    summary_id,
+                    **fridge_options,
+                )
+            )
+        except (OSError, RuntimeError, ValueError) as error:
+            print(f"Could not write fridge sheet: {error}", file=sys.stderr)
+            return 1
+        print(f"Fridge sheet: {args.fridge}")
+
+    print("\nEnglish render")
+    print(english_render)
+    _print_report(english_report)
+    if telugu_render is not None:
         print("\nTelugu render")
         print(telugu_render)
         _print_report(telugu_report)
-        reports_verified = reports_verified and telugu_report.verified
 
     print(
         "Translation model calls: "
@@ -173,7 +249,7 @@ def main(argv: list[str] | None = None) -> int:
         f"cache hits: {getattr(translations, 'cache_hits', 0)}"
     )
     _print_gemini_cache_stats(client)
-    return 0 if reports_verified else 1
+    return 0
 
 
 def _print_gemini_cache_stats(client: object) -> None:

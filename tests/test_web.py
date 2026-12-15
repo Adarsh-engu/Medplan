@@ -11,8 +11,12 @@ from types import SimpleNamespace
 from fastapi.testclient import TestClient
 
 import medplain.web as web
+from medplain import review
+from medplain.check import FaithfulnessReport
 from medplain.model import ModelAttempt
 from medplain.planner import NeedsReview
+from medplain.schema import CarePlan
+from medplain.translate_te import TranslationResults
 from medplain.web import Panel, RunResult, app, highlight
 
 COVERAGE = "Coverage: 8/12 instruction-bearing source segments used"
@@ -121,6 +125,136 @@ def test_run_passes_the_translate_choice(monkeypatch):
     monkeypatch.setattr(web, "run_pipeline", record)
     _post(TestClient(app), translate=False)
     assert seen["translate"] is False
+
+
+def test_flagged_web_plan_shows_reasons_and_disables_download(monkeypatch):
+    result = _result(verified=False)
+    result.review_required = True
+    result.review_flags = ["Unused safety instruction: Stop taking aspirin."]
+    result.review_token = "test-review-token"
+    monkeypatch.setattr(web, "run_pipeline", lambda source_text, translate: result)
+
+    response = _post(TestClient(app))
+
+    assert response.status_code == 200
+    assert "Unused safety instruction: Stop taking aspirin." in response.text
+    assert "Human review required before download" in response.text
+    assert "Download disabled until reviewed" in response.text
+    assert 'download="medplain-fridge-sheet.pdf"' not in response.text
+
+
+def test_web_review_submission_enables_fridge_download(
+    tmp_path: Path,
+    monkeypatch,
+) -> None:
+    review_path = tmp_path / "reviews.jsonl"
+    pending_path = tmp_path / "pending.jsonl"
+    monkeypatch.setattr(review, "REVIEW_LOG_PATH", review_path)
+    monkeypatch.setattr(review, "PENDING_REVIEW_PATH", pending_path)
+    summary_id = "H2S-WEB-REVIEW"
+    flags = ["Unverified content: unexpected 750 mg"]
+    review.save_pending_flags(summary_id, tuple(flags), path=pending_path)
+    result = _result(verified=False)
+    result.summary_id = summary_id
+    result.review_required = True
+    result.review_flags = flags
+    result.review_token = "web-test-token"
+    web._PENDING_WEB_RUNS.clear()
+    web._PENDING_WEB_RUNS[result.review_token] = web._PendingWebRun(
+        result,
+        None,
+        "Synthetic source summary.",
+    )
+    notices: list[str] = []
+
+    def build_pdf(plan, source_text, review_id, *, review_attribution, review_flags):
+        assert review_id == summary_id
+        assert review_flags == tuple(flags)
+        notices.append(review_attribution)
+        return b"%PDF-reviewed"
+
+    monkeypatch.setattr(web, "build_fridge_sheet_pdf", build_pdf)
+    response = TestClient(app).post(
+        "/review",
+        data={
+            "review_token": result.review_token,
+            "reviewer": "Nurse Example",
+            "note": "Checked the stop instruction against the summary.",
+        },
+    )
+
+    assert response.status_code == 200
+    assert 'download="medplain-fridge-sheet.pdf"' in response.text
+    assert "Reviewed by Nurse Example at " in response.text
+    assert notices[0].startswith("Human review: Nurse Example at ")
+    assert review.load_review_record(summary_id, path=review_path) is not None
+    assert result.review_required is False
+    web._PENDING_WEB_RUNS.clear()
+
+
+def test_flagged_pipeline_persists_reasons_without_building_fridge(
+    tmp_path: Path,
+    monkeypatch,
+) -> None:
+    source = "Type 2 diabetes.\nTab Metformin 500 mg twice daily."
+    plan = CarePlan.model_validate(
+        {
+            "diagnosis_summary": {
+                "text": "Type 2 diabetes.",
+                "source_quote": "Type 2 diabetes.",
+            },
+            "medications": [
+                {
+                    "name": "Metformin",
+                    "dose": "500 mg",
+                    "frequency": "twice daily",
+                    "source_quote": "Tab Metformin 500 mg twice daily.",
+                }
+            ],
+            "warnings": [],
+            "follow_ups": [],
+            "lifestyle_advice": [],
+        },
+        context={"source_text": source},
+    )
+    report = FaithfulnessReport(
+        unverified_tokens=("750 mg",),
+        segment_count=1,
+        used_segment_ids=("S1",),
+        unused_segments=(),
+        unused_safety_segments=(),
+        instruction_segment_count=1,
+        used_instruction_segment_ids=("S1",),
+        unused_instruction_segments=(),
+        clinical_history_segments=(),
+    )
+    monkeypatch.setattr(web, "load_dotenv", lambda **kwargs: None)
+    monkeypatch.setattr(web, "create_model_client", lambda: SimpleNamespace(last_attempt=None))
+    monkeypatch.setattr(web, "extract_care_plan", lambda source_text, *, client: plan)
+    monkeypatch.setattr(
+        web,
+        "translate_plan_items",
+        lambda received_plan, *, client: TranslationResults(),
+    )
+    monkeypatch.setattr(web, "check_faithfulness", lambda *args, **kwargs: report)
+    monkeypatch.setattr(
+        web,
+        "build_fridge_sheet_pdf",
+        lambda *args, **kwargs: (_ for _ in ()).throw(AssertionError("PDF must be gated")),
+    )
+    review_path = tmp_path / "reviews.jsonl"
+    pending_path = tmp_path / "pending.jsonl"
+    monkeypatch.setattr(review, "REVIEW_LOG_PATH", review_path)
+    monkeypatch.setattr(review, "PENDING_REVIEW_PATH", pending_path)
+    web._PENDING_WEB_RUNS.clear()
+
+    result = web.run_pipeline(source, translate=True)
+
+    assert result.review_required
+    assert result.fridge_sheet_data_uri == ""
+    assert "Unverified content: 750 mg" in result.review_flags
+    assert web._PENDING_WEB_RUNS[result.review_token].result is result
+    web._PENDING_WEB_RUNS.clear()
 
 
 def test_run_route_uses_provider_router_and_never_reads_legacy_base_url(

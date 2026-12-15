@@ -14,6 +14,7 @@ from __future__ import annotations
 import base64
 import html
 import re
+import secrets
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Sequence
@@ -26,13 +27,15 @@ from starlette.concurrency import run_in_threadpool
 from starlette.datastructures import UploadFile
 from starlette.requests import Request
 
+from medplain import review
 from medplain.check import FaithfulnessReport, check_faithfulness
 from medplain.fridge_sheet import build_fridge_sheet_pdf, summary_id_from_text
 from medplain.model import create_model_client
 from medplain.planner import NeedsReview, extract_care_plan
 from medplain.render_english import render_english
 from medplain.render_telugu import render_telugu
-from medplain.translate_te import translate_plan_items
+from medplain.schema import CarePlan
+from medplain.translate_te import translate_plan_items, translation_review_reasons
 
 MAX_UPLOAD_BYTES = 200_000
 PROJECT_ROOT = Path(__file__).resolve().parents[2]
@@ -71,6 +74,22 @@ class RunResult:
     raw_model_output: str = ""
     backend: str = ""
     fridge_sheet_data_uri: str = ""
+    summary_id: str = ""
+    review_required: bool = False
+    review_flags: list[str] = field(default_factory=list)
+    review_token: str = ""
+    reviewer: str = ""
+    review_timestamp: str = ""
+
+
+@dataclass
+class _PendingWebRun:
+    result: RunResult
+    plan: CarePlan
+    source_text: str
+
+
+_PENDING_WEB_RUNS: dict[str, _PendingWebRun] = {}
 
 
 def _needle_pattern(needle: str) -> str:
@@ -162,26 +181,27 @@ def run_pipeline(source_text: str, translate: bool = True) -> RunResult:
             backend=backend,
         )
 
-    fridge_pdf = build_fridge_sheet_pdf(
-        result,
-        source_text,
-        summary_id_from_text(source_text),
-    )
-    fridge_data_uri = "data:application/pdf;base64," + base64.b64encode(fridge_pdf).decode("ascii")
     translations = translate_plan_items(result, client=client) if translate else None
     english_text = render_english(result, translations)
     english_report = check_faithfulness(result, english_text, source_text)
     telugu_text = render_telugu(result, translations)
+    translation_reasons = translation_review_reasons(translations) if translate else ()
     telugu_report = check_faithfulness(
         result,
         telugu_text,
         source_text,
         check_text_fields=False,
+        translation_review_reasons=translation_reasons,
     )
 
     verified = english_report.verified and telugu_report.verified
-    if "needs_review" in telugu_text or "needs_translation_review" in telugu_text:
-        verified = False
+    flags = list(
+        dict.fromkeys(
+            flag
+            for report in (english_report, telugu_report)
+            for flag in review.report_flags(report)
+        )
+    )
 
     panels = [
         _panel("English", "en", english_text, english_report),
@@ -189,17 +209,45 @@ def run_pipeline(source_text: str, translate: bool = True) -> RunResult:
     ]
     reasons = [f"{panel.title}: {panel.status}" for panel in panels if not panel.verified]
     if not translate:
+        verified = False
+        flag = "Telugu free text was not translated."
+        flags.append(flag)
         reasons.append(
             "Telugu free text was not translated (box unchecked), so those lines are "
             "marked needs_translation_review."
         )
+    if not verified and not flags:
+        flags.append("Faithfulness check was not verified.")
     if verified:
         headline = (
             "Every number and safety sentence in both outputs traces back to the discharge summary."
         )
     else:
         headline = "At least one output contains text the checker could not trace to the source."
-    return RunResult(
+    summary_id = summary_id_from_text(source_text)
+    try:
+        review_record = review.authorize_export(
+            summary_id,
+            tuple(flags),
+            review_path=review.REVIEW_LOG_PATH,
+            pending_path=review.PENDING_REVIEW_PATH,
+        )
+    except review.HumanReviewRequired:
+        review_record = None
+    review_required = not verified and review_record is None
+    fridge_data_uri = ""
+    if not review_required:
+        fridge_pdf = build_fridge_sheet_pdf(
+            result,
+            source_text,
+            summary_id,
+            review_attribution=review.review_attribution(review_record),
+            review_flags=tuple(flags),
+        )
+        fridge_data_uri = "data:application/pdf;base64," + base64.b64encode(fridge_pdf).decode(
+            "ascii"
+        )
+    run_result = RunResult(
         verdict="VERIFIED" if verified else "FLAGGED",
         headline=headline,
         verified=verified,
@@ -208,7 +256,17 @@ def run_pipeline(source_text: str, translate: bool = True) -> RunResult:
         plan_json=result.model_dump_json(indent=2),
         backend=backend,
         fridge_sheet_data_uri=fridge_data_uri,
+        summary_id=summary_id,
+        review_required=review_required,
+        review_flags=flags,
+        reviewer=review_record.reviewer if review_record is not None else "",
+        review_timestamp=review_record.timestamp if review_record is not None else "",
     )
+    if review_required:
+        token = secrets.token_urlsafe(24)
+        run_result.review_token = token
+        _PENDING_WEB_RUNS[token] = _PendingWebRun(run_result, result, source_text)
+    return run_result
 
 
 def _explain_failure(error: Exception) -> str:
@@ -273,3 +331,70 @@ async def run(request: Request) -> HTMLResponse:
             status_code=500,
         )
     return _page(request, _context(result=result, source_text=text, translate=use_translation))
+
+
+@app.post("/review", response_class=HTMLResponse)
+async def submit_review(request: Request) -> HTMLResponse:
+    form = await request.form()
+    token = form.get("review_token")
+    pending = _PENDING_WEB_RUNS.get(token) if isinstance(token, str) else None
+    if pending is None:
+        return _page(
+            request,
+            _context(error="This flagged plan is no longer available for review."),
+            status_code=400,
+        )
+    reviewer = form.get("reviewer")
+    note = form.get("note")
+    if not isinstance(reviewer, str) or not isinstance(note, str):
+        return _page(
+            request,
+            _context(
+                result=pending.result,
+                source_text=pending.source_text,
+                error="Enter a reviewer name and review note.",
+            ),
+            status_code=400,
+        )
+    try:
+        record = review.append_review_record(
+            pending.result.summary_id,
+            reviewer,
+            note,
+            review_path=review.REVIEW_LOG_PATH,
+            pending_path=review.PENDING_REVIEW_PATH,
+            flagged=tuple(pending.result.review_flags),
+        )
+        fridge_pdf = build_fridge_sheet_pdf(
+            pending.plan,
+            pending.source_text,
+            pending.result.summary_id,
+            review_attribution=review.review_attribution(record),
+            review_flags=tuple(pending.result.review_flags),
+        )
+    except (OSError, RuntimeError, ValueError) as error:
+        return _page(
+            request,
+            _context(
+                result=pending.result,
+                source_text=pending.source_text,
+                error=f"Could not approve export: {error}",
+            ),
+            status_code=400,
+        )
+
+    pending.result.review_required = False
+    pending.result.reviewer = record.reviewer
+    pending.result.review_timestamp = record.timestamp
+    pending.result.fridge_sheet_data_uri = "data:application/pdf;base64," + base64.b64encode(
+        fridge_pdf
+    ).decode("ascii")
+    _PENDING_WEB_RUNS.pop(token, None)
+    return _page(
+        request,
+        _context(
+            result=pending.result,
+            source_text=pending.source_text,
+            translate=True,
+        ),
+    )

@@ -2,8 +2,10 @@ import re
 from datetime import date
 from types import SimpleNamespace
 
+import pytest
 from reportlab.platypus import Paragraph, Table
 
+from medplain import review
 from medplain.fridge_sheet import (
     _build_pdf,
     _follow_up_line,
@@ -12,6 +14,7 @@ from medplain.fridge_sheet import (
     build_fridge_sheet_pdf,
     medicine_time_cells,
 )
+from medplain.review import HumanReviewRequired
 from medplain.schema import CarePlan, WarningItem
 
 
@@ -33,6 +36,8 @@ def _plan_with_medicines(count: int = 1) -> tuple[CarePlan, str]:
                 "source_quote": quote,
             }
         )
+    warning_quote = "Seek urgent care for chest pain or difficulty breathing."
+    lines.append(warning_quote)
     source = "\n".join(lines)
     return (
         CarePlan.model_validate(
@@ -45,15 +50,15 @@ def _plan_with_medicines(count: int = 1) -> tuple[CarePlan, str]:
                 "warnings": [
                     {
                         "text": "Seek urgent care for chest pain or difficulty breathing.",
-                        "source_quote": "Synthetic warning source.",
+                        "source_quote": warning_quote,
                     }
                 ],
                 "follow_ups": [],
                 "lifestyle_advice": [],
             },
-            context={"source_text": source + "\nSynthetic warning source."},
+            context={"source_text": source},
         ),
-        source + "\nSynthetic warning source.",
+        source,
     )
 
 
@@ -147,8 +152,10 @@ def test_telugu_warning_keeps_source_numbers_in_latin_script() -> None:
     assert "1" in translated
 
 
-def test_twelve_medicines_fit_on_one_a4_page() -> None:
+def test_twelve_medicines_fit_on_one_a4_page(tmp_path, monkeypatch) -> None:
     plan, source = _plan_with_medicines(12)
+    monkeypatch.setattr(review, "REVIEW_LOG_PATH", tmp_path / "reviews.jsonl")
+    monkeypatch.setattr(review, "PENDING_REVIEW_PATH", tmp_path / "pending.jsonl")
 
     _, bilingual_page_count = _build_pdf(
         plan,
@@ -168,3 +175,38 @@ def test_twelve_medicines_fit_on_one_a4_page() -> None:
     assert pdf.startswith(b"%PDF-")
     assert len(re.findall(rb"/Type\s*/Page\b", pdf)) == 1
     assert bilingual_page_count == 1
+
+
+def test_fridge_export_requires_review_for_a_flagged_plan(
+    tmp_path,
+    monkeypatch,
+) -> None:
+    plan, source = _plan_with_medicines()
+    warning = plan.warnings[0].model_copy(update={"text": "Unexpected warning text."})
+    plan = plan.model_copy(update={"warnings": [warning]})
+    review_path = tmp_path / "reviews.jsonl"
+    pending_path = tmp_path / "pending.jsonl"
+    monkeypatch.setattr(review, "REVIEW_LOG_PATH", review_path)
+    monkeypatch.setattr(review, "PENDING_REVIEW_PATH", pending_path)
+    summary_id = "H2S-FLAGGED-FRIDGE"
+
+    with pytest.raises(HumanReviewRequired, match="Unexpected warning text"):
+        build_fridge_sheet_pdf(plan, source, summary_id)
+
+    review_record = review.append_review_record(
+        summary_id,
+        "Dr. Example",
+        "Confirmed the warning against the source.",
+        review_path=review_path,
+        pending_path=pending_path,
+    )
+    notices: list[str] = []
+
+    def build_one_page(*args, review_attribution: str, **kwargs):
+        notices.append(review_attribution)
+        return b"%PDF-reviewed", 1
+
+    monkeypatch.setattr("medplain.fridge_sheet._build_pdf", build_one_page)
+
+    assert build_fridge_sheet_pdf(plan, source, summary_id) == b"%PDF-reviewed"
+    assert notices[0] == review.review_attribution(review_record)

@@ -284,6 +284,13 @@ def test_prediction_mapping_includes_organiser_fields_and_readability() -> None:
         "రోజుకు రెండుసార్లు.",
     )
 
+    assert set(prediction) == {
+        "summary_id",
+        "care_plan",
+        "plain_text_en",
+        "translation",
+        "readability",
+    }
     care_plan = prediction["care_plan"]
     assert care_plan["medicines"][0] == {
         "name": "Metformin",

@@ -3,7 +3,8 @@ from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import MagicMock
 
-from medplain import cli, model
+from medplain import cli, model, review
+from medplain.check import FaithfulnessReport
 from medplain.model import ModelAttempt
 from medplain.planner import NeedsReview
 from medplain.schema import CarePlan
@@ -266,3 +267,115 @@ def test_submit_passes_strict_flag_to_exporter(monkeypatch) -> None:
         "sleep_seconds": 0.0,
         "strict": True,
     }
+
+
+def test_flagged_cli_export_requires_review_and_names_reviewer_afterwards(
+    tmp_path: Path,
+    monkeypatch,
+    capsys,
+) -> None:
+    source_text = "Type 2 diabetes.\nTab Metformin 500 mg twice daily."
+    summary = tmp_path / "H2S-REVIEW.txt"
+    summary.write_text(source_text, encoding="utf-8")
+    plan = CarePlan.model_validate(
+        {
+            "diagnosis_summary": {
+                "text": "Type 2 diabetes.",
+                "source_quote": "Type 2 diabetes.",
+            },
+            "medications": [
+                {
+                    "name": "Metformin",
+                    "dose": "500 mg",
+                    "frequency": "twice daily",
+                    "source_quote": "Tab Metformin 500 mg twice daily.",
+                }
+            ],
+            "warnings": [],
+            "follow_ups": [],
+            "lifestyle_advice": [],
+        },
+        context={"source_text": source_text},
+    )
+    flagged_report = FaithfulnessReport(
+        unverified_tokens=("unsupported dose 750 mg",),
+        segment_count=1,
+        used_segment_ids=("S1",),
+        unused_segments=(),
+        unused_safety_segments=(),
+        instruction_segment_count=1,
+        used_instruction_segment_ids=("S1",),
+        unused_instruction_segments=(),
+        clinical_history_segments=(),
+    )
+    verified_report = flagged_report.__class__(
+        unverified_tokens=(),
+        segment_count=1,
+        used_segment_ids=("S1",),
+        unused_segments=(),
+        unused_safety_segments=(),
+        instruction_segment_count=1,
+        used_instruction_segment_ids=("S1",),
+        unused_instruction_segments=(),
+        clinical_history_segments=(),
+    )
+    monkeypatch.setattr(cli, "extract_care_plan", lambda source, **kwargs: plan)
+    monkeypatch.setattr(cli, "create_model_client", lambda: SimpleNamespace(last_attempt=None))
+    monkeypatch.setattr(cli, "check_faithfulness", lambda *args, **kwargs: flagged_report)
+    monkeypatch.setattr(cli, "translate_plan_items", lambda *args, **kwargs: TranslationResults())
+    generated: list[dict[str, object]] = []
+
+    def build_pdf(*args, **kwargs) -> bytes:
+        generated.append(kwargs)
+        return b"%PDF-review"
+
+    monkeypatch.setattr(cli, "build_fridge_sheet_pdf", build_pdf)
+    review_path = tmp_path / "reviews.jsonl"
+    pending_path = tmp_path / "pending.jsonl"
+    monkeypatch.setattr(review, "REVIEW_LOG_PATH", review_path)
+    monkeypatch.setattr(review, "PENDING_REVIEW_PATH", pending_path)
+    fridge_path = tmp_path / "fridge.pdf"
+
+    assert cli.main(["run", str(summary), "--fridge", str(fridge_path)]) == 1
+    assert not fridge_path.exists()
+    assert "unsupported dose 750 mg" in capsys.readouterr().err
+    assert (
+        cli.main(
+            [
+                "review",
+                "--id",
+                "H2S-REVIEW",
+                "--reviewer",
+                "Dr. Ada",
+                "--note",
+                "Confirmed the source dose.",
+            ]
+        )
+        == 0
+    )
+    review_output = capsys.readouterr().out
+    assert "unsupported dose 750 mg" in review_output
+    records = [json.loads(line) for line in review_path.read_text(encoding="utf-8").splitlines()]
+    assert len(records) == 1
+    assert records[0]["id"] == "H2S-REVIEW"
+    assert records[0]["reviewer"] == "Dr. Ada"
+    assert records[0]["flagged"] == ["Unverified content: unsupported dose 750 mg"]
+    assert records[0]["note"] == "Confirmed the source dose."
+    assert records[0]["timestamp"].endswith("Z")
+
+    monkeypatch.setattr(cli, "check_faithfulness", lambda *args, **kwargs: flagged_report)
+    assert cli.main(["run", str(summary), "--fridge", str(fridge_path)]) == 0
+    approved_output = capsys.readouterr().out
+    assert fridge_path.read_bytes() == b"%PDF-review"
+    assert "Human review: Dr. Ada at " in approved_output
+    assert generated[-1]["review_attribution"].startswith("Human review: Dr. Ada at ")
+
+    verified_summary = tmp_path / "H2S-VERIFIED.txt"
+    verified_summary.write_text(source_text, encoding="utf-8")
+    monkeypatch.setattr(cli, "check_faithfulness", lambda *args, **kwargs: verified_report)
+    verified_fridge = tmp_path / "verified.pdf"
+    assert cli.main(["run", str(verified_summary), "--fridge", str(verified_fridge)]) == 0
+    verified_output = capsys.readouterr().out
+    assert verified_fridge.read_bytes() == b"%PDF-review"
+    assert "Human review:" not in verified_output
+    assert generated[-1] == {}

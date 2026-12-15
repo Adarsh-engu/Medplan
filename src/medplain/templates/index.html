@@ -144,6 +144,8 @@
   }
   .coverage { margin: 12px 0 0; color: var(--muted); font-size: 15px; }
   .why { margin: 10px 0 0; font-size: 15px; color: var(--bad); }
+  .review-gate { border-color: #fca5a5; background: var(--bad-bg); }
+  .review-gate button[disabled] { background: #9ca3af; cursor: not-allowed; }
   details { margin-top: 12px; }
   summary { cursor: pointer; color: #1d4ed8; font-size: 15px; }
   details pre {
@@ -210,6 +212,9 @@
     <div class="badge">{{ result.verdict }}</div>
     <p class="headline">{{ result.headline }}</p>
     {% if result.backend %}<p class="meta">Model: {{ result.backend }}</p>{% endif %}
+    {% if result.reviewer %}
+    <p class="meta">Reviewed by {{ result.reviewer }} at {{ result.review_timestamp }}</p>
+    {% endif %}
     {% if result.reasons %}
     <ul class="reasons">
       {% for reason in result.reasons %}<li>{{ reason }}</li>{% endfor %}
@@ -258,6 +263,27 @@
     <summary>Structured care plan (JSON)</summary>
     <pre>{{ result.plan_json }}</pre>
   </details>
+  {% endif %}
+  {% if result.review_required %}
+  <section class="card review-gate">
+    <h2>Human review required before download</h2>
+    <p>The plan is flagged. Review these items before enabling the patient-facing download:</p>
+    <ul class="reasons">
+      {% for flag in result.review_flags %}<li>{{ flag }}</li>{% endfor %}
+    </ul>
+    <form method="post" action="/review">
+      <input type="hidden" name="review_token" value="{{ result.review_token }}">
+      <label class="field" for="reviewer">Reviewer name</label>
+      <input id="reviewer" name="reviewer" required maxlength="200">
+      <label class="field" for="review-note">Review note</label>
+      <textarea id="review-note" name="note" required maxlength="2000"
+        placeholder="What did you check or correct?"></textarea>
+      <div class="row">
+        <button type="submit">Record review and enable download</button>
+        <button type="button" disabled>Download disabled until reviewed</button>
+      </div>
+    </form>
+  </section>
   {% endif %}
   {% if result.fridge_sheet_data_uri %}
   <p class="card">
