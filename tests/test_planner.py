@@ -664,6 +664,44 @@ def test_stopped_medicine_keeps_name_and_strength_but_not_reason() -> None:
     assert [item.name for item in result.medications] == ["Amlodipine"]
 
 
+@pytest.mark.parametrize(
+    ("heading", "medicine_line"),
+    (
+        ("PLEASE STOP:", "- Tab. Propranolol 10 mg (can precipitate bronchospasm)"),
+        ("MEDICINES TO BE STOPPED:", "- Tab. Propranolol 10 mg"),
+        ("STOPPED MEDICATIONS:", "- Tab. Propranolol 10 mg"),
+    ),
+)
+def test_stopped_medicine_heading_variants_are_extracted(
+    heading: str,
+    medicine_line: str,
+) -> None:
+    summary = f"Diagnosis:\nHypertension.\n{heading}\n{medicine_line}"
+
+    result = extract_care_plan(summary, client=mock_client(""))
+
+    assert isinstance(result, CarePlan)
+    assert [item.text for item in result.stop_medicines] == ["Propranolol 10 mg"]
+
+
+def test_inline_stop_instruction_in_advice_is_extracted() -> None:
+    summary = "Diagnosis:\nHypertension.\nADVICE:\nStop Tab. Propranolol 10 mg."
+
+    result = extract_care_plan(summary, client=mock_client(""))
+
+    assert isinstance(result, CarePlan)
+    assert [item.text for item in result.stop_medicines] == ["Propranolol 10 mg"]
+
+
+def test_empty_please_stop_section_has_no_stopped_medicines() -> None:
+    summary = "Diagnosis:\nHypertension.\nPLEASE STOP:\nFOLLOWUP:\nReview in two weeks."
+
+    result = extract_care_plan(summary, client=mock_client(""))
+
+    assert isinstance(result, CarePlan)
+    assert result.stop_medicines == []
+
+
 def test_wound_care_and_other_advice_are_extracted_from_bullets() -> None:
     summary = (
         "Diagnosis:\nType 2 diabetes.\n"

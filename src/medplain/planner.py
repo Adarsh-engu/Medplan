@@ -238,7 +238,8 @@ _LABELLED_SECTION_PATTERNS = {
         re.I,
     ),
     "stop_medicines": re.compile(
-        r"^\s*(?:(?:MEDICINES?|MEDICATIONS?|DRUGS?)\s+TO\s+BE\s+STOPPED|"
+        r"^\s*(?:PLEASE\s+STOP|"
+        r"(?:MEDICINES?|MEDICATIONS?|DRUGS?)\s+TO\s+BE\s+STOPPED|"
         r"STOPPED\s+MEDICATIONS?)\s*(?::\s*|-\s*|$)",
         re.I,
     ),
@@ -264,6 +265,7 @@ _WOUND_CARE_STANDALONE = re.compile(
 )
 _STOP_MEDICATION_HEADING = re.compile(
     r"^\s*(?:"
+    r"PLEASE\s+STOP|"
     r"(?:MEDICINES?|MEDICATIONS?|DRUGS?)\s+TO\s+BE\s+STOPPED|"
     r"STOPPED\s+MEDICATIONS?"
     r")(?=$|[\s:,-])(?P<tail>.*)$",
