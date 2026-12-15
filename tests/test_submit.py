@@ -211,6 +211,34 @@ def test_submission_dose_is_independent_of_medicine_name(
     assert medicine["dose"] == expected_dose
 
 
+def test_submission_exports_model_grounded_bare_strength_with_inferred_unit() -> None:
+    source = "Type 2 diabetes.\nDISCHARGE MEDICATIONS:\n1) T. Ceftum 500 BD PC x 5/7"
+    plan = CarePlan.model_validate(
+        {
+            "diagnosis_summary": {
+                "text": "Type 2 diabetes.",
+                "source_quote": "Type 2 diabetes.",
+            },
+            "medications": [
+                {
+                    "name": "Ceftum",
+                    "dose": "500 mg",
+                    "frequency": "twice a day",
+                    "source_quote": "1) T. Ceftum 500 BD PC x 5/7",
+                }
+            ],
+            "warnings": [],
+            "follow_ups": [],
+            "lifestyle_advice": [],
+        },
+        context={"source_text": source},
+    )
+
+    prediction = submit._prediction_object("H2S-001", source, plan, "", "")
+
+    assert prediction["care_plan"]["medicines"][0]["dose"] == "500 mg"
+
+
 def test_prediction_mapping_drops_follow_ups_without_real_dates() -> None:
     source = mapping_summary()
     plan = plan_for(source)
@@ -596,29 +624,53 @@ def test_checker_requires_one_json_object_per_nonblank_line(
     assert not any("line 1" in error for error in errors)
 
 
-def test_export_writes_a_minimal_object_for_one_failed_summary(
+def test_export_skips_failed_summary_and_records_failure(
+    tmp_path: Path,
+    monkeypatch,
+    capsys,
+) -> None:
+    summary_id = "H2S-001"
+    monkeypatch.setattr(submit, "load_summary_ids", lambda split: [summary_id])
+    monkeypatch.setattr(submit, "create_model_client", lambda: SimpleNamespace())
+
+    def fail_generation(summary_id: str, client: object) -> dict:
+        raise model.ModelUnavailableError(["gemini key 1: HTTP 503 server error"])
+
+    monkeypatch.setattr(submit, "_build_prediction", fail_generation)
+    destination = tmp_path / "predictions.jsonl"
+    failures_path = submit._failures_path(destination)
+
+    assert submit.export_submission("dev", destination) == 1
+
+    assert destination.read_text(encoding="utf-8") == ""
+    failures = [json.loads(line) for line in failures_path.read_text(encoding="utf-8").splitlines()]
+    assert failures == [
+        {
+            "summary_id": summary_id,
+            "reason": "All configured model attempts failed: - gemini key 1: HTTP 503 server error",
+        }
+    ]
+    assert "Failed summaries: H2S-001" in capsys.readouterr().err
+
+
+def test_successful_export_writes_no_failures_file(
     tmp_path: Path,
     monkeypatch,
 ) -> None:
     ids = ["H2S-001", "H2S-002"]
     monkeypatch.setattr(submit, "load_summary_ids", lambda split: ids)
     monkeypatch.setattr(submit, "create_model_client", lambda: SimpleNamespace())
-
-    def build(summary_id: str, client: object) -> dict:
-        if summary_id == "H2S-001":
-            raise RuntimeError("synthetic extraction failure")
-        return submit._minimal_prediction(summary_id)
-
-    monkeypatch.setattr(submit, "_build_prediction", build)
+    monkeypatch.setattr(
+        submit,
+        "_build_prediction",
+        lambda summary_id, client: submit._minimal_prediction(summary_id),
+    )
     destination = tmp_path / "predictions.jsonl"
 
     assert submit.export_submission("dev", destination) == 0
 
-    lines = destination.read_text(encoding="utf-8").splitlines()
-    assert len(lines) == 2
-    predictions = [json.loads(line) for line in lines]
-    assert [item["summary_id"] for item in predictions] == ids
-    assert predictions[0]["care_plan"]["medicines"] == []
+    assert [json.loads(line)["summary_id"] for line in destination.read_text().splitlines()] == ids
+    assert not submit._failures_path(destination).exists()
 
 
 def test_resume_preserves_existing_lines_and_obeys_limit_and_sleep(
@@ -713,7 +765,7 @@ def test_resume_sleeps_between_processed_summaries(
     assert delays == [0.5]
 
 
-def test_rate_limit_exhaustion_writes_minimal_fallback_object(
+def test_rate_limit_exhaustion_skips_output_row_and_returns_failure(
     tmp_path: Path,
     monkeypatch,
 ) -> None:
@@ -745,12 +797,45 @@ def test_rate_limit_exhaustion_writes_minimal_fallback_object(
     monkeypatch.setattr(submit, "_build_prediction", build)
     destination = tmp_path / "predictions.jsonl"
 
-    assert submit.export_submission("dev", destination) == 0
+    assert submit.export_submission("dev", destination) == 1
 
-    prediction = json.loads(destination.read_text(encoding="utf-8"))
-    assert prediction == submit._minimal_prediction("H2S-001")
+    assert destination.read_text(encoding="utf-8") == ""
+    failure = json.loads(submit._failures_path(destination).read_text(encoding="utf-8"))
+    assert failure["summary_id"] == "H2S-001"
+    assert "429 rate limited" in failure["reason"]
     assert mocked_client.chat.completions.create.call_count == 3
     assert router.key_states[("gemini", 1)].dropped
+
+
+def test_resume_retries_only_ids_absent_from_main_output(
+    tmp_path: Path,
+    monkeypatch,
+) -> None:
+    ids = ["H2S-001", "H2S-002", "H2S-003"]
+    monkeypatch.setattr(submit, "load_summary_ids", lambda split: ids)
+    monkeypatch.setattr(submit, "create_model_client", lambda: SimpleNamespace())
+    retried: list[str] = []
+    monkeypatch.setattr(
+        submit,
+        "_build_prediction",
+        lambda summary_id, client: (
+            retried.append(summary_id) or submit._minimal_prediction(summary_id)
+        ),
+    )
+    destination = tmp_path / "predictions.jsonl"
+    destination.write_text(
+        "\n".join(
+            json.dumps(submit._minimal_prediction(summary_id), separators=(",", ":"))
+            for summary_id in ids[:2]
+        )
+        + "\n",
+        encoding="utf-8",
+    )
+
+    assert submit.export_submission("dev", destination, resume=True) == 0
+
+    assert retried == ["H2S-003"]
+    assert [json.loads(line)["summary_id"] for line in destination.read_text().splitlines()] == ids
 
 
 def test_strict_export_runs_full_checker_and_returns_nonzero_on_failure(

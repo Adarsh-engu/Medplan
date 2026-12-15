@@ -8,6 +8,7 @@ import pytest
 from medplain.organizer_data import DrugReferenceEntry
 from medplain.planner import (
     _medication_dose_match,
+    _MedicationExtraction,
     extract_care_plan,
     find_medication_lines,
     number_segments,
@@ -215,6 +216,55 @@ def test_medication_without_source_dose_is_not_given_a_dose() -> None:
 
     assert len(scan.medications) == 1
     assert scan.medications[0].dose is None
+
+
+def _validate_medication_with_model_dose(source: str, dose: str | None) -> _MedicationExtraction:
+    segment = number_segments(source)[0]
+    return _MedicationExtraction.model_validate(
+        {
+            "source_ids": [segment.id],
+            "name": _parse_medication_name_for_test(source),
+            "dose": dose,
+        },
+        context={"segments": {segment.id: segment}, "medication_ids": {segment.id}},
+    )
+
+
+def _parse_medication_name_for_test(source: str) -> str:
+    parsed = parse_medication_segment(number_segments(source)[0])
+    assert parsed is not None and parsed.name is not None
+    return parsed.name
+
+
+def test_model_dose_can_supply_unit_for_grounded_bare_strength() -> None:
+    medication = _validate_medication_with_model_dose(
+        "1) T. Ceftum 500 BD PC x 5/7",
+        "500 mg",
+    )
+
+    assert medication.dose == "500 mg"
+
+
+@pytest.mark.parametrize(
+    ("source", "dose"),
+    (
+        ("1) T. Ceftum 500 BD PC x 5/7", "650 mg"),
+        ("T. Pan 40 x 5/7", "5 mg"),
+        ("T. Ceftum and Pan 500 mg", "500 mg"),
+    ),
+)
+def test_model_dose_must_not_use_unrelated_numbers(source: str, dose: str) -> None:
+    with pytest.raises(ValueError, match="resolved quote does not contain dose"):
+        _validate_medication_with_model_dose(source, dose)
+
+
+def test_absent_model_dose_and_bare_strength_stays_empty() -> None:
+    medication = _validate_medication_with_model_dose(
+        "1) T. Ceftum BD PC x 5/7",
+        None,
+    )
+
+    assert medication.dose is None
 
 
 def test_form_prefix_preserves_multiword_drug_name_and_q8h() -> None:

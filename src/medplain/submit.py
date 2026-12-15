@@ -559,6 +559,10 @@ def _print_gemini_cache_stats(client: Any | None) -> None:
     print(f"Gemini generation cache: {hits} hits; {misses} misses")
 
 
+def _failures_path(output_path: Path) -> Path:
+    return output_path.with_name(f"{output_path.stem}.failures{output_path.suffix}")
+
+
 def _read_existing_predictions(
     path: Path,
     expected_ids: set[str],
@@ -620,6 +624,7 @@ def export_submission(
 
     output_path = output_path if output_path.is_absolute() else PROJECT_ROOT / output_path
     output_path.parent.mkdir(parents=True, exist_ok=True)
+    failures_path = _failures_path(output_path)
     expected_ids = set(summary_ids)
     existing_ids: set[str] = set()
     previous_line_ended = True
@@ -634,12 +639,15 @@ def export_submission(
             return 1
     else:
         output_path.write_text("", encoding="utf-8")
+        failures_path.unlink(missing_ok=True)
 
     pending_ids = [summary_id for summary_id in summary_ids if summary_id not in existing_ids]
     if limit is not None:
         pending_ids = pending_ids[:limit]
     resumed = len(existing_ids)
     failed = 0
+    processed = 0
+    failed_ids: list[str] = []
     client: Any | None = None
 
     if pending_ids:
@@ -650,54 +658,68 @@ def export_submission(
             client = None
             client_error = error
 
-        mode = "a" if resume else "w"
-        with output_path.open(mode, encoding="utf-8", newline="\n") as stream:
-            if resume and not previous_line_ended:
-                stream.write("\n")
-            for index, summary_id in enumerate(pending_ids, start=1):
-                try:
-                    if client_error is not None:
-                        raise RuntimeError(f"model client unavailable: {client_error}")
-                    if client is None:
-                        raise RuntimeError("model client unavailable")
-                    prediction = _build_prediction(summary_id, client)
-                except Exception as error:
-                    failed += 1
-                    detail = " ".join(str(error).split())
-                    print(
-                        f"{summary_id}: processing failed; writing minimal object ({detail})",
-                        file=sys.stderr,
-                    )
-                    prediction = _minimal_prediction(summary_id)
-                stream.write(
-                    json.dumps(prediction, ensure_ascii=False, separators=(",", ":")) + "\n"
+        for index, summary_id in enumerate(pending_ids, start=1):
+            try:
+                if client_error is not None:
+                    raise RuntimeError(f"model client unavailable: {client_error}")
+                if client is None:
+                    raise RuntimeError("model client unavailable")
+                prediction = _build_prediction(summary_id, client)
+            except Exception as error:
+                failed += 1
+                failed_ids.append(summary_id)
+                detail = " ".join(str(error).split())
+                print(
+                    f"{summary_id}: processing failed; skipping output row ({detail})",
+                    file=sys.stderr,
                 )
-                stream.flush()
-                if index % 25 == 0:
-                    print(
-                        f"Processed {index}/{len(pending_ids)} summaries",
-                        file=sys.stderr,
+                with failures_path.open("a", encoding="utf-8", newline="\n") as stream:
+                    stream.write(
+                        json.dumps(
+                            {"summary_id": summary_id, "reason": detail},
+                            ensure_ascii=False,
+                            separators=(",", ":"),
+                        )
+                        + "\n"
                     )
-                if sleep_seconds and index < len(pending_ids):
-                    time.sleep(sleep_seconds)
+                    stream.flush()
+            else:
+                if resume and processed == 0 and not previous_line_ended:
+                    with output_path.open("a", encoding="utf-8", newline="\n") as stream:
+                        stream.write("\n")
+                with output_path.open("a", encoding="utf-8", newline="\n") as stream:
+                    stream.write(
+                        json.dumps(prediction, ensure_ascii=False, separators=(",", ":")) + "\n"
+                    )
+                    stream.flush()
+                processed += 1
+            if index % 25 == 0:
+                print(
+                    f"Processed {index}/{len(pending_ids)} summaries",
+                    file=sys.stderr,
+                )
+            if sleep_seconds and index < len(pending_ids):
+                time.sleep(sleep_seconds)
 
-    complete = len(existing_ids) + len(pending_ids) == len(summary_ids)
+    complete = len(existing_ids) + processed == len(summary_ids)
     if strict or complete:
         validation_errors = check_submission_file(output_path, split)
         if validation_errors:
             for error in validation_errors:
                 print(f"Strict submission check failed: {error}", file=sys.stderr)
-            processed = len(pending_ids)
             print(f"processed={processed} failed={failed} resumed={resumed}")
             _print_gemini_cache_stats(client)
+            if failed_ids:
+                print(f"Failed summaries: {', '.join(failed_ids)}", file=sys.stderr)
             return 1
         if strict:
             print(f"Strict submission check passed: {output_path}")
 
-    processed = len(pending_ids)
     print(f"processed={processed} failed={failed} resumed={resumed}")
     _print_gemini_cache_stats(client)
-    return 0
+    if failed_ids:
+        print(f"Failed summaries: {', '.join(failed_ids)}", file=sys.stderr)
+    return 1 if failed else 0
 
 
 def default_output_path(split: str) -> Path:

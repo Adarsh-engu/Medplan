@@ -138,7 +138,8 @@ class _MedicationExtraction(_SegmentedItem):
             raise ValueError(
                 f"field 'name': resolved quote does not contain medication name {provided_name!r}"
             )
-        if provided_dose and not _dose_is_grounded(provided_dose, quote):
+        source_name = provided_name or _parse_medication_name(quote)
+        if provided_dose and not _dose_is_grounded(provided_dose, quote, source_name):
             raise ValueError(
                 f"field 'dose': resolved quote does not contain dose {provided_dose!r}"
             )
@@ -167,7 +168,7 @@ class _MedicationExtraction(_SegmentedItem):
             raise ValueError(
                 f"field 'name': resolved quote does not contain medication name {self.name!r}"
             )
-        if self.dose is not None and not _dose_is_grounded(self.dose, quote):
+        if self.dose is not None and not _dose_is_grounded(self.dose, quote, self.name):
             raise ValueError(f"field 'dose': resolved quote does not contain dose {self.dose!r}")
         if self.frequency is not None and not frequency_is_grounded(self.frequency, quote):
             raise ValueError(
@@ -947,7 +948,37 @@ def normalize_medication_dose(value: str | None) -> str | None:
     return f"{number} {unit}"
 
 
-def _dose_is_grounded(value: str, source_quote: str) -> bool:
+_STANDALONE_NUMBER = re.compile(
+    r"(?<![\w./-])(?P<number>(?:\d{1,3}(?:,\d{3})+|\d+)(?:\.\d+)?)(?![\w./-])"
+)
+_NUMERIC_DATE = re.compile(
+    r"(?<!\d)(?:"
+    r"\d{1,2}[./-]\d{1,2}(?:[./-]\d{2,4})?|"
+    r"\d{1,2}(?:st|nd|rd|th)?[\s-]+(?:jan|feb|mar|apr|may|jun|jul|aug|sep|oct|nov|dec)"
+    r"\.?(?:[\s,-]+\d{2,4})?|"
+    r"(?:jan|feb|mar|apr|may|jun|jul|aug|sep|oct|nov|dec)\.?\s+"
+    r"\d{1,2}(?:st|nd|rd|th)?(?:,?\s+\d{2,4})?"
+    r")(?!\d)",
+    re.IGNORECASE,
+)
+_NUMERIC_FREQUENCY = re.compile(
+    r"\b\d+(?:-\d+){1,3}\b|"
+    r"\b(?:every|q)\s*\d+\s*(?:h|hrs?|hours?|d|days?)\b|"
+    r"\b\d+\s*(?:times|x)\s*(?:daily|a\s+day|per\s+day)\b|"
+    r"\b\d{1,2}:\d{2}\b",
+    re.IGNORECASE,
+)
+_DOSE_FORM_BETWEEN_NAME_AND_STRENGTH = re.compile(
+    r"\b(?:tablets?|tabs?|capsules?|caps?|sachets?)\b",
+    re.IGNORECASE,
+)
+
+
+def _dose_is_grounded(
+    value: str,
+    source_quote: str,
+    medication_name: str | None = None,
+) -> bool:
     normalized_value = normalize_medication_dose(value)
     parsed_source_dose = _parse_medication_dose(source_quote)
     if (
@@ -956,7 +987,40 @@ def _dose_is_grounded(value: str, source_quote: str) -> bool:
     ):
         return True
     normalized_quote = _normalize_whitespace(source_quote).casefold()
-    return _normalize_whitespace(value).casefold() in normalized_quote
+    if _normalize_whitespace(value).casefold() in normalized_quote:
+        return True
+    if parsed_source_dose is not None or not normalized_value:
+        return False
+
+    provided_match = _MEDICATION_DOSE.fullmatch(normalized_value)
+    if provided_match is None:
+        return False
+    provided_number = provided_match.group("number").replace(",", "")
+    name = medication_name or _parse_medication_name(source_quote)
+    if not name:
+        return False
+    name_match = re.search(re.escape(name), source_quote, re.IGNORECASE)
+    if name_match is None:
+        return False
+
+    durations = [match.span() for match in _MEDICATION_DURATION.finditer(source_quote)]
+    dates = [match.span() for match in _NUMERIC_DATE.finditer(source_quote)]
+    frequencies = [match.span() for match in _NUMERIC_FREQUENCY.finditer(source_quote)]
+    for number_match in _STANDALONE_NUMBER.finditer(source_quote, name_match.end()):
+        span = number_match.span()
+        if any(
+            start <= span[0] and span[1] <= end for start, end in durations + dates + frequencies
+        ):
+            continue
+        before_number = re.sub(r"^\s*\d+[.)]\s*", "", source_quote[: span[0]])
+        if _bracket_stack(before_number) != []:
+            continue
+        between = source_quote[name_match.end() : span[0]]
+        between = _DOSE_FORM_BETWEEN_NAME_AND_STRENGTH.sub("", between)
+        if between.strip(" \t.,:;"):
+            return False
+        return number_match.group("number").replace(",", "") == provided_number
+    return False
 
 
 def _bracket_stack(text: str) -> list[str] | None:
