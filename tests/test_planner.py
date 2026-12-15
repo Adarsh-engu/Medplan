@@ -355,6 +355,34 @@ def test_form_prefix_preserves_multiword_drug_name_and_q8h() -> None:
     assert parsed.frequency == "every 8 hours"
 
 
+def test_insulin_rows_keep_type_qualifiers_and_have_distinct_names() -> None:
+    summary = (
+        "DIAGNOSIS:\nType 2 diabetes.\n"
+        "DISCHARGE MEDICATIONS:\n"
+        "| Medicine | Details | Frequency |\n"
+        "| Insulin | glargine 16 units | 1-0-0 |\n"
+        "| Insulin | aspart 6 units | 1-1-1 |"
+    )
+
+    result = extract_care_plan(summary, client=mock_client(""))
+
+    assert isinstance(result, CarePlan)
+    assert [(item.name, item.dose) for item in result.medications] == [
+        ("Insulin glargine", "16 units"),
+        ("Insulin aspart", "6 units"),
+    ]
+
+
+def test_single_insulin_name_and_non_insulin_name_are_preserved() -> None:
+    insulin = parse_medication_segment(number_segments("Inj. Insulin glargine 16 units OD")[0])
+    non_insulin = parse_medication_segment(number_segments("Tab Metformin 500 mg OD")[0])
+
+    assert insulin is not None
+    assert insulin.name == "Insulin glargine"
+    assert non_insulin is not None
+    assert non_insulin.name == "Metformin"
+
+
 @pytest.mark.parametrize(
     "schedule",
     ("14-0-6 IU", "12-0-6 units"),

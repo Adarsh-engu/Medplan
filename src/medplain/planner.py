@@ -132,10 +132,7 @@ class _MedicationExtraction(_SegmentedItem):
 
         provided_name = _missing_text(self.name)
         provided_dose = _missing_text(self.dose)
-        if (
-            provided_name
-            and _normalize_whitespace(provided_name).casefold() not in normalized_quote
-        ):
+        if provided_name and not _medication_name_is_grounded(provided_name, quote):
             raise ValueError(
                 f"field 'name': resolved quote does not contain medication name {provided_name!r}"
             )
@@ -158,7 +155,7 @@ class _MedicationExtraction(_SegmentedItem):
         )
         self.frequency = _missing_text(self.frequency) or _parse_medication_frequency(quote)
         parsed_line = parse_medication_segment(
-            segments[self.source_ids[0]],
+            _medication_parse_segment(segments[self.source_ids[0]]),
             drug_reference=drug_reference,
         )
         if parsed_line is not None:
@@ -177,7 +174,7 @@ class _MedicationExtraction(_SegmentedItem):
             )
         if not _has_balanced_brackets(self.name):
             raise ValueError(f"field 'name': medication name has unbalanced brackets {self.name!r}")
-        if _normalize_whitespace(self.name).casefold() not in normalized_quote:
+        if not _medication_name_is_grounded(self.name, quote):
             raise ValueError(
                 f"field 'name': resolved quote does not contain medication name {self.name!r}"
             )
@@ -899,13 +896,13 @@ def _parse_medication_name(segment_text: str) -> str | None:
             name,
             flags=re.IGNORECASE,
         )
-        return name if name and _has_balanced_brackets(name) else None
+        return _complete_insulin_name(name, text) if name and _has_balanced_brackets(name) else None
 
     if _MEDICATION_DOSE.search(text) is not None:
         return None
 
     match = _MEDICATION_NAME.match(text)
-    return match.group(1) if match else None
+    return _complete_insulin_name(match.group(1), text) if match else None
 
 
 def _table_cells(segment: Segment) -> list[str] | None:
@@ -932,6 +929,10 @@ def _table_medication_name(segment: Segment) -> str | None:
     if not cells:
         return None
     name_cell = cells[0]
+    if name_cell.casefold() == "insulin":
+        combined_name = _parse_medication_name(_medication_parse_segment(segment).text)
+        if combined_name and combined_name.casefold() != "insulin":
+            return combined_name
     parsed_name = _parse_medication_name(name_cell)
     if parsed_name and (
         _MEDICATION_FORM.match(name_cell) is not None
@@ -1097,6 +1098,31 @@ _DOSE_FORM_BETWEEN_NAME_AND_STRENGTH = re.compile(
     r"\b(?:tablets?|tabs?|capsules?|caps?|sachets?)\b",
     re.IGNORECASE,
 )
+_INSULIN_QUALIFIER = re.compile(
+    r"\b(glargine|aspart|lispro|regular|detemir|degludec|nph)\b",
+    re.IGNORECASE,
+)
+
+
+def _complete_insulin_name(name: str, source_text: str) -> str:
+    if name.casefold() != "insulin":
+        return name
+    qualifier = _INSULIN_QUALIFIER.search(source_text)
+    if qualifier is None:
+        return name
+    value = qualifier.group(1)
+    return f"Insulin {value.casefold()}"
+
+
+def _medication_name_is_grounded(name: str, source_quote: str) -> bool:
+    normalized_name = _normalize_whitespace(name).casefold()
+    normalized_quote = _normalize_whitespace(source_quote.replace("|", " ")).casefold()
+    if normalized_name in normalized_quote:
+        return True
+    if normalized_name.startswith("insulin "):
+        qualifier = normalized_name.removeprefix("insulin ").strip()
+        return "insulin" in normalized_quote and qualifier in normalized_quote
+    return False
 
 
 def _dose_is_grounded(
