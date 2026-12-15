@@ -39,6 +39,7 @@ def test_organiser_reads_all_pack_files_from_h2_data_dir(tmp_path, monkeypatch) 
             "common_brands",
             "also_known_as",
             "plain_language_purpose",
+            "known_strengths",
         ],
         [
             {
@@ -46,6 +47,7 @@ def test_organiser_reads_all_pack_files_from_h2_data_dir(tmp_path, monkeypatch) 
                 "common_brands": "Brand X;Brand Y",
                 "also_known_as": "Glucophage",
                 "plain_language_purpose": "helps control blood sugar",
+                "known_strengths": "25 mcg; 50 mcg",
             }
         ],
     )
@@ -57,6 +59,7 @@ def test_organiser_reads_all_pack_files_from_h2_data_dir(tmp_path, monkeypatch) 
     assert load_summary_ids("test") == ["H2S-002"]
     assert load_summary("H2S-001") == "Synthetic summary."
     assert load_drug_reference()["brand y"].plain_language_purpose == ("helps control blood sugar")
+    assert load_drug_reference()["brand y"].strengths == ("25 mcg", "50 mcg")
     assert organiser_data_path("summaries", "H2S-001.txt").is_absolute()
 
 

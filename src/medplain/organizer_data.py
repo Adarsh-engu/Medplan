@@ -20,6 +20,7 @@ class DrugReferenceEntry:
     generic_name: str
     aliases: tuple[str, ...]
     plain_language_purpose: str | None
+    strengths: tuple[str, ...] = ()
 
 
 def organiser_pack_root() -> Path:
@@ -84,6 +85,17 @@ def load_drug_reference(*, required: bool = True) -> dict[str, DrugReferenceEntr
             )
         for row in reader:
             generic_name = (row.get("generic_name") or "").strip()
+            strength_values = [
+                (row.get(column) or "").strip()
+                for column in ("known_strengths", "strengths", "common_strengths", "strength")
+                if (row.get(column) or "").strip()
+            ]
+            strengths = tuple(
+                strength.strip()
+                for value in strength_values
+                for strength in re.split(r"[;|]+", value)
+                if strength.strip()
+            )
             aliases = tuple(
                 alias.strip()
                 for field in ("generic_name", "common_brands", "also_known_as")
@@ -94,6 +106,7 @@ def load_drug_reference(*, required: bool = True) -> dict[str, DrugReferenceEntr
                 generic_name=generic_name,
                 aliases=aliases,
                 plain_language_purpose=(row.get("plain_language_purpose") or "").strip() or None,
+                strengths=strengths,
             )
             for alias in aliases:
                 normalized = _normalize_drug_name(alias)

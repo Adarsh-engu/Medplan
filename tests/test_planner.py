@@ -245,6 +245,52 @@ def test_model_dose_can_supply_unit_for_grounded_bare_strength() -> None:
     assert medication.dose == "500 mg"
 
 
+def test_bare_oral_solid_strength_uses_mg_after_excluding_other_numbers() -> None:
+    examples = (
+        ("1) T. Ceftum 500 BD PC x 5/7", "500 mg"),
+        ("3) T. Pan 40 OD 30 min before breakfast x 5 days", "40 mg"),
+        ("Tab. X 2.5 OD", "2.5 mg"),
+        ("Inj. Y 12-0-6 units", "6 units"),
+        ("Syp. Z 5 ml", "5 ml"),
+    )
+
+    for source, expected_dose in examples:
+        parsed = parse_medication_segment(number_segments(source)[0])
+
+        assert parsed is not None
+        assert parsed.dose == expected_dose
+
+
+@pytest.mark.parametrize("source", ("T. X 5/7", "Tab. X 1-0-0", "Tab. X 15-06-2026"))
+def test_duration_frequency_and_date_numbers_are_not_bare_strengths(source: str) -> None:
+    parsed = parse_medication_segment(number_segments(source)[0])
+
+    assert parsed is not None
+    assert parsed.dose is None
+
+
+def test_drug_reference_strength_prevents_mcg_from_becoming_mg() -> None:
+    reference = {
+        "thyronorm": DrugReferenceEntry(
+            "Levothyroxine",
+            ("Levothyroxine", "Thyronorm"),
+            None,
+            ("25 mcg", "50 mcg"),
+        )
+    }
+
+    summary = "DISCHARGE DIAGNOSIS:\nHypothyroidism.\nDISCHARGE MEDICATIONS:\nT. Thyronorm 25 OD"
+
+    result = extract_care_plan(
+        summary,
+        client=mock_client(""),
+        drug_reference=reference,
+    )
+
+    assert isinstance(result, CarePlan)
+    assert result.medications[0].dose == "25 mcg"
+
+
 @pytest.mark.parametrize(
     ("source", "dose"),
     (

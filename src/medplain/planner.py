@@ -128,6 +128,7 @@ class _MedicationExtraction(_SegmentedItem):
             return self
         quote = segments[self.source_ids[0]].text
         normalized_quote = _normalize_whitespace(quote).casefold()
+        drug_reference = context.get("drug_reference", {})
 
         provided_name = _missing_text(self.name)
         provided_dose = _missing_text(self.dose)
@@ -139,15 +140,27 @@ class _MedicationExtraction(_SegmentedItem):
                 f"field 'name': resolved quote does not contain medication name {provided_name!r}"
             )
         source_name = provided_name or _parse_medication_name(quote)
-        if provided_dose and not _dose_is_grounded(provided_dose, quote, source_name):
+        if provided_dose and not _dose_is_grounded(
+            provided_dose,
+            quote,
+            source_name,
+            drug_reference,
+        ):
             raise ValueError(
                 f"field 'dose': resolved quote does not contain dose {provided_dose!r}"
             )
 
         self.name = _missing_text(self.name) or _parse_medication_name(quote)
-        self.dose = _missing_text(self.dose) or _parse_medication_dose(quote)
+        self.dose = _missing_text(self.dose) or _parse_medication_dose(
+            quote,
+            medication_name=source_name,
+            drug_reference=drug_reference,
+        )
         self.frequency = _missing_text(self.frequency) or _parse_medication_frequency(quote)
-        parsed_line = parse_medication_segment(segments[self.source_ids[0]])
+        parsed_line = parse_medication_segment(
+            segments[self.source_ids[0]],
+            drug_reference=drug_reference,
+        )
         if parsed_line is not None:
             self.name = parsed_line.name or self.name
             self.dose = parsed_line.dose or self.dose
@@ -168,7 +181,12 @@ class _MedicationExtraction(_SegmentedItem):
             raise ValueError(
                 f"field 'name': resolved quote does not contain medication name {self.name!r}"
             )
-        if self.dose is not None and not _dose_is_grounded(self.dose, quote, self.name):
+        if self.dose is not None and not _dose_is_grounded(
+            self.dose,
+            quote,
+            self.name,
+            drug_reference,
+        ):
             raise ValueError(f"field 'dose': resolved quote does not contain dose {self.dose!r}")
         if self.frequency is not None and not frequency_is_grounded(self.frequency, quote):
             raise ValueError(
@@ -919,9 +937,88 @@ def _table_medication_name(segment: Segment) -> str | None:
     return name_cell if name_cell and _has_balanced_brackets(name_cell) else None
 
 
-def _parse_medication_dose(segment_text: str) -> str | None:
+_ORAL_SOLID_FORM = re.compile(
+    r"^\s*(?:(?:[-*•]|\d+[.)])\s*)?"
+    r"(?:tablets?|tabs?|t|capsules?|caps?|c)\.?(?:\s+|[:–—/-]\s*)",
+    re.IGNORECASE,
+)
+
+
+def _bare_strength_number(
+    segment_text: str,
+    medication_name: str | None,
+) -> re.Match[str] | None:
+    if not medication_name:
+        return None
+    name_match = re.search(re.escape(medication_name), segment_text, re.IGNORECASE)
+    if name_match is None:
+        return None
+
+    excluded_spans = [
+        match.span()
+        for pattern in (_MEDICATION_DURATION, _NUMERIC_DATE, _NUMERIC_FREQUENCY)
+        for match in pattern.finditer(segment_text)
+    ]
+    for number_match in _STANDALONE_NUMBER.finditer(segment_text, name_match.end()):
+        span = number_match.span()
+        if any(start <= span[0] and span[1] <= end for start, end in excluded_spans):
+            continue
+        prefix = re.sub(r"^\s*\d+[.)]\s*", "", segment_text[: span[0]])
+        if _bracket_stack(prefix) != []:
+            continue
+        between = segment_text[name_match.end() : span[0]]
+        between = _DOSE_FORM_BETWEEN_NAME_AND_STRENGTH.sub("", between)
+        if between.strip(" \t.,:;"):
+            return None
+        return number_match
+    return None
+
+
+def _reference_strength_dose(
+    medication_name: str,
+    number: str,
+    drug_reference: Mapping[str, DrugReferenceEntry],
+) -> tuple[str | None, bool]:
+    reference = _drug_reference_match(medication_name, drug_reference)
+    if reference is None:
+        return None, False
+
+    matches = {
+        normalize_medication_dose(match.group(0))
+        for strength in reference.strengths
+        for match in _MEDICATION_DOSE.finditer(strength)
+        if match.group("number").replace(",", "") == number
+        and match.group("unit").casefold() in {"mcg", "mg", "g", "iu", "ml", "units"}
+    }
+    matches.discard(None)
+    return (next(iter(matches)), True) if len(matches) == 1 else (None, bool(reference.strengths))
+
+
+def _parse_medication_dose(
+    segment_text: str,
+    *,
+    medication_name: str | None = None,
+    drug_reference: Mapping[str, DrugReferenceEntry] | None = None,
+) -> str | None:
     match = _medication_dose_match(segment_text)
-    return normalize_medication_dose(match.group(0)) if match else None
+    if match is not None:
+        return normalize_medication_dose(match.group(0))
+
+    name = medication_name or _parse_medication_name(segment_text)
+    number_match = _bare_strength_number(segment_text, name)
+    if number_match is None:
+        return None
+    number = number_match.group("number").replace(",", "")
+    reference_dose, reference_has_strength = _reference_strength_dose(
+        name or "",
+        number,
+        drug_reference or {},
+    )
+    if reference_dose is not None:
+        return reference_dose
+    if reference_has_strength or _ORAL_SOLID_FORM.match(segment_text) is None:
+        return None
+    return f"{number} mg"
 
 
 def normalize_medication_dose(value: str | None) -> str | None:
@@ -953,7 +1050,7 @@ _STANDALONE_NUMBER = re.compile(
 )
 _NUMERIC_DATE = re.compile(
     r"(?<!\d)(?:"
-    r"\d{1,2}[./-]\d{1,2}(?:[./-]\d{2,4})?|"
+    r"\d{1,2}[./-]\d{1,2}[./-]\d{2,4}|"
     r"\d{1,2}(?:st|nd|rd|th)?[\s-]+(?:jan|feb|mar|apr|may|jun|jul|aug|sep|oct|nov|dec)"
     r"\.?(?:[\s,-]+\d{2,4})?|"
     r"(?:jan|feb|mar|apr|may|jun|jul|aug|sep|oct|nov|dec)\.?\s+"
@@ -978,49 +1075,23 @@ def _dose_is_grounded(
     value: str,
     source_quote: str,
     medication_name: str | None = None,
+    drug_reference: Mapping[str, DrugReferenceEntry] | None = None,
 ) -> bool:
     normalized_value = normalize_medication_dose(value)
-    parsed_source_dose = _parse_medication_dose(source_quote)
+    parsed_source_dose = _parse_medication_dose(
+        source_quote,
+        medication_name=medication_name,
+        drug_reference=drug_reference,
+    )
     if (
         normalized_value is not None
         and normalized_value.casefold() == (parsed_source_dose or "").casefold()
     ):
         return True
+    if parsed_source_dose is not None:
+        return False
     normalized_quote = _normalize_whitespace(source_quote).casefold()
-    if _normalize_whitespace(value).casefold() in normalized_quote:
-        return True
-    if parsed_source_dose is not None or not normalized_value:
-        return False
-
-    provided_match = _MEDICATION_DOSE.fullmatch(normalized_value)
-    if provided_match is None:
-        return False
-    provided_number = provided_match.group("number").replace(",", "")
-    name = medication_name or _parse_medication_name(source_quote)
-    if not name:
-        return False
-    name_match = re.search(re.escape(name), source_quote, re.IGNORECASE)
-    if name_match is None:
-        return False
-
-    durations = [match.span() for match in _MEDICATION_DURATION.finditer(source_quote)]
-    dates = [match.span() for match in _NUMERIC_DATE.finditer(source_quote)]
-    frequencies = [match.span() for match in _NUMERIC_FREQUENCY.finditer(source_quote)]
-    for number_match in _STANDALONE_NUMBER.finditer(source_quote, name_match.end()):
-        span = number_match.span()
-        if any(
-            start <= span[0] and span[1] <= end for start, end in durations + dates + frequencies
-        ):
-            continue
-        before_number = re.sub(r"^\s*\d+[.)]\s*", "", source_quote[: span[0]])
-        if _bracket_stack(before_number) != []:
-            continue
-        between = source_quote[name_match.end() : span[0]]
-        between = _DOSE_FORM_BETWEEN_NAME_AND_STRENGTH.sub("", between)
-        if between.strip(" \t.,:;"):
-            return False
-        return number_match.group("number").replace(",", "") == provided_number
-    return False
+    return _normalize_whitespace(value).casefold() in normalized_quote
 
 
 def _bracket_stack(text: str) -> list[str] | None:
@@ -1244,7 +1315,11 @@ def parse_medication_segment(
     if form_prefix is None and not in_medication_section and not name[0].isupper():
         return None
 
-    dose = normalize_medication_dose(dose_match.group(0)) if dose_match else None
+    dose = _parse_medication_dose(
+        text,
+        medication_name=name,
+        drug_reference=drug_reference,
+    )
     duration_text, duration_days = _parse_medication_duration(text)
     route = route_match.group(0) if route_match else None
 
@@ -1322,7 +1397,11 @@ def scan_medication_lines(
                         MedicationSource(
                             segment,
                             name,
-                            _parse_medication_dose(text),
+                            _parse_medication_dose(
+                                text,
+                                medication_name=name,
+                                drug_reference=reference,
+                            ),
                             _parse_medication_frequency(text),
                             None,
                             None,
@@ -1717,6 +1796,7 @@ def _used_segment_ids(extraction: _CarePlanExtraction) -> set[str]:
 def _medication_extraction(
     source: MedicationSource,
     segments: dict[str, Segment],
+    drug_reference: Mapping[str, DrugReferenceEntry] | None = None,
 ) -> _MedicationExtraction | None:
     """Build a medication extraction exclusively from a deterministic parse."""
     parsed = source
@@ -1737,6 +1817,7 @@ def _medication_extraction(
         context={
             "segments": segments,
             "medication_ids": {parsed.segment.id},
+            "drug_reference": drug_reference or {},
         },
     )
 
@@ -2080,10 +2161,10 @@ def extract_care_plan(
             reason="The source summary contains no extractable text.",
         )
     segments_by_id = {segment.id: segment for segment in segments}
-    medication_scan = scan_medication_lines(
-        segments,
-        drug_reference=drug_reference,
+    reference = (
+        drug_reference if drug_reference is not None else load_drug_reference(required=False)
     )
+    medication_scan = scan_medication_lines(segments, drug_reference=reference)
     medication_sources = medication_scan.medications
     model = os.getenv("LLM_MODEL", "llama3.1:8b")
     user_prompt = (
@@ -2241,7 +2322,7 @@ def extract_care_plan(
 
     medication_items: list[_MedicationExtraction] = []
     for source in medication_sources:
-        medication = _medication_extraction(source, segments_by_id)
+        medication = _medication_extraction(source, segments_by_id, reference)
         if medication is not None:
             medication_items.append(medication)
     diagnostic_warnings: list[_WarningExtraction] = []
@@ -2302,6 +2383,7 @@ def extract_care_plan(
         context={
             "segments": segments_by_id,
             "medication_ids": {medication.source_ids[0] for medication in medication_items},
+            "drug_reference": reference,
         },
     )
     existing_instruction_ids = {
