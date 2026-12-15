@@ -21,7 +21,7 @@ interface PatientScreenProps extends PropsWithChildren {
 }
 
 export function PatientScreen({ title, subtitle, children }: PatientScreenProps) {
-  const { currentUser } = useSession();
+  const { currentUser, reviewStorageError } = useSession();
 
   return (
     <SafeAreaView style={styles.safeArea} edges={['top']}>
@@ -31,6 +31,7 @@ export function PatientScreen({ title, subtitle, children }: PatientScreenProps)
           <Text style={styles.title}>{title}</Text>
           {subtitle ? <Text style={styles.subtitle}>{subtitle}</Text> : null}
         </View>
+        {reviewStorageError ? <Text style={styles.storageError}>{reviewStorageError}</Text> : null}
         {children}
       </ScrollView>
     </SafeAreaView>
@@ -128,5 +129,10 @@ const styles = StyleSheet.create({
     color: colors.ink,
     fontSize: 18,
     fontWeight: '700',
+  },
+  storageError: {
+    color: '#A33131',
+    fontSize: 13,
+    lineHeight: 19,
   },
 });

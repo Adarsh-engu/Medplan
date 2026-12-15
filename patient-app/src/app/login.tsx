@@ -6,7 +6,13 @@ import { colors } from '@/components/PatientScreen';
 import { useSession } from '@/state/SessionContext';
 
 export default function LoginScreen() {
-  const { currentUser, signIn } = useSession();
+  const {
+    currentUser,
+    signIn,
+    clearSavedReviews,
+    reviewsLoaded,
+    reviewStorageError,
+  } = useSession();
   if (currentUser) {
     return <Redirect href="/(tabs)/plan" />;
   }
@@ -24,11 +30,16 @@ export default function LoginScreen() {
             <Pressable
               key={account.id}
               accessibilityRole="button"
+              disabled={!reviewsLoaded}
               onPress={() => {
                 signIn(account);
                 router.replace('/(tabs)/plan');
               }}
-              style={({ pressed }) => [styles.account, pressed && styles.pressed]}
+              style={({ pressed }) => [
+                styles.account,
+                !reviewsLoaded && styles.disabled,
+                pressed && styles.pressed,
+              ]}
             >
               <View style={styles.accountCopy}>
                 <Text style={styles.accountName}>{account.name}</Text>
@@ -41,7 +52,21 @@ export default function LoginScreen() {
             </Pressable>
           ))}
         </View>
-        <Text style={styles.note}>Demo sign-in is local. No password or server account is used.</Text>
+        <Text style={styles.note}>
+          {reviewsLoaded
+            ? 'Demo sign-in is local. No password or server account is used.'
+            : 'Loading saved reviews…'}
+        </Text>
+        {reviewStorageError ? <Text style={styles.error}>{reviewStorageError}</Text> : null}
+        {reviewsLoaded ? (
+          <Pressable
+            accessibilityRole="button"
+            onPress={clearSavedReviews}
+            style={styles.clearButton}
+          >
+            <Text style={styles.clearText}>Clear saved reviews for testing</Text>
+          </Pressable>
+        ) : null}
       </ScrollView>
     </SafeAreaView>
   );
@@ -95,6 +120,9 @@ const styles = StyleSheet.create({
   pressed: {
     opacity: 0.72,
   },
+  disabled: {
+    opacity: 0.55,
+  },
   accountCopy: {
     gap: 4,
   },
@@ -116,5 +144,20 @@ const styles = StyleSheet.create({
     fontSize: 13,
     lineHeight: 19,
     textAlign: 'center',
+  },
+  error: {
+    color: '#A33131',
+    fontSize: 13,
+    lineHeight: 19,
+    textAlign: 'center',
+  },
+  clearButton: {
+    alignSelf: 'center',
+    padding: 8,
+  },
+  clearText: {
+    color: colors.accent,
+    fontSize: 13,
+    textDecorationLine: 'underline',
   },
 });
