@@ -1068,3 +1068,31 @@ def test_strict_export_runs_full_checker_and_returns_nonzero_on_failure(
     assert result == 1
     assert checked == [(destination, "dev")]
     assert "Strict submission check failed: invalid follow-up date" in capsys.readouterr().err
+
+
+def test_dose_review_does_not_attach_activity_limit_to_previous_medicine() -> None:
+    plan = plan_for(mapping_summary())
+    drug = plan.medications[0].model_copy(update={"name": "Lactulose", "dose": "15 ml"})
+    plan = plan.model_copy(update={"medications": [drug]})
+    assert submit._medicine_dose_conflicts(
+        plan, "Lactulose: Take 15 ml until review.\nAvoid lifting more than 5 kg."
+    ) == []
+
+
+def test_dose_review_distinguishes_inhaler_strength_and_administered_amount() -> None:
+    plan = plan_for(mapping_summary())
+    drug = plan.medications[0].model_copy(update={"name": "Salbutamol", "dose": "2 puffs"})
+    plan = plan.model_copy(update={"medications": [drug]})
+    assert submit._medicine_dose_conflicts(
+        plan, "Salbutamol (100 mcg): Inhale 2 puffs, not more than 8 puffs per day."
+    ) == []
+    assert submit._medicine_dose_conflicts(plan, "Salbutamol: Inhale 4 puffs.")
+
+
+def test_dose_review_flags_second_amount_after_self_correction() -> None:
+    plan = plan_for(mapping_summary())
+    drug = plan.medications[0].model_copy(update={"name": "Spironolactone", "dose": "25 mg"})
+    plan = plan.model_copy(update={"medications": [drug]})
+    assert submit._medicine_dose_conflicts(
+        plan, "Spironolactone: Take one 2.5 mg pill, wait, one 25 mg tablet."
+    ) == ["Spironolactone: unexpected dose(s) 2.5 mg"]

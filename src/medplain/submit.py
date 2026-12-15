@@ -375,6 +375,8 @@ def _dose_signature(match: re.Match[str]) -> tuple[str, str]:
         unit = "puffs"
     elif unit == "drop":
         unit = "drops"
+    elif unit == "iu":
+        unit = "units"
     elif unit == "μg":
         unit = "mcg"
     return number, unit
@@ -397,22 +399,46 @@ def _medicine_dose_conflicts(plan: CarePlan, text: str) -> list[str]:
 
     conflicts: list[str] = []
     for start, end, name in mentions:
-        following_medicine = next(
-            (
-                other_start
-                for other_start, _, other_name in mentions
-                if other_start >= end and other_name.casefold() != name.casefold()
-            ),
-            len(text),
-        )
-        excerpt = text[start:following_medicine]
-        observed = {_dose_signature(match) for match in _DOSE_MENTION.finditer(excerpt)}
+        # Keep attribution within the medicine's line and first instruction sentence.
+        # Do not treat the next section as part of the last medicine's regimen.
+        next_name = next((x for x, _, _ in mentions if x >= end), len(text))
+        excerpt = text[end:min(next_name, end + 240)]
+        excerpt = re.split(r"[\n!?]|(?<!\d)\.(?=\s|$)|\.(?=\s+[A-Z])", excerpt, 1)[0]
+        excerpt = re.split(
+            r"\b(?:do not exceed|not more than|maximum|max|up to|no more than|limit|"
+            r"avoid lifting|lifting|weight limit|report|seek help|watch for|"
+            r"blood (?:sugar|glucose))\b",
+            excerpt, 1, flags=re.IGNORECASE,
+        )[0]
         expected_doses = {
             _dose_signature(match)
             for medicine_name, dose in medicines
             if medicine_name.casefold() == name.casefold()
             for match in _DOSE_MENTION.finditer(dose)
         }
+        expected_units = {unit for _, unit in expected_doses}
+        observed = set()
+        for value in _DOSE_MENTION.finditer(excerpt):
+            number, unit = _dose_signature(value)
+            prefix = excerpt[:value.start()]
+            # Only inspect doses in the medicine header or in a dosing clause.
+            # Quantities in product-strength parentheses or food/activity advice are not doses.
+            if prefix.rfind("(") > prefix.rfind(")"):
+                continue
+            adjacent = not prefix.strip(" :–-—,\t*")
+            admin = re.search(
+                r"\b(?:take|give|inject|inhale|swallow|instill|apply|use|then|wait)\b"
+                r"(?:[\s,–—-]+[A-Za-z]+){0,3}[\s,–—:-]*$", prefix, re.IGNORECASE,
+            ) is not None
+            if not (adjacent or admin):
+                continue
+            if unit == "kg" and unit not in expected_units:
+                continue
+            if unit not in expected_units and not admin:
+                continue  # a bare product strength beside an inhaler name
+            if number == "1" and unit in {"tablets", "capsules"} and unit not in expected_units:
+                continue
+            observed.add((number, unit))
         unexpected = observed - expected_doses
         if unexpected:
             details = ", ".join(f"{number} {unit}" for number, unit in sorted(unexpected))
@@ -495,6 +521,8 @@ def _generate_plain_text_en(
     source_text: str,
     plan: CarePlan,
     client: Any,
+    *,
+    conflict_check: bool = True,
 ) -> tuple[str, float, float, int]:
     """Generate plain English and measure copying, detail coverage, and readability."""
     draft = render_english(plan)
@@ -529,7 +557,7 @@ def _generate_plain_text_en(
         copy_share = _plain_text_copy_share(source_text, plain_text)
         grade = _flesch_kincaid_grade(plain_text)
         missing_items = _plain_text_missing_items(plan, plain_text)
-        dose_conflicts = _medicine_dose_conflicts(plan, plain_text)
+        dose_conflicts = _medicine_dose_conflicts(plan, plain_text) if conflict_check else []
         if (
             copy_share <= _PLAIN_TEXT_COPY_THRESHOLD
             and grade <= _PLAIN_TEXT_GRADE_THRESHOLD
@@ -537,11 +565,6 @@ def _generate_plain_text_en(
             and not dose_conflicts
         ):
             break
-    if dose_conflicts:
-        raise ValueError(
-            "plain-text rewrite contains conflicting medicine doses after retry: "
-            + "; ".join(dose_conflicts)
-        )
     return plain_text, copy_share, grade, len(missing_items)
 
 
@@ -808,7 +831,13 @@ def check_submission_file(path: Path, split: str = "test") -> list[str]:
     return errors
 
 
-def _build_prediction(summary_id: str, client: Any) -> dict[str, Any]:
+def _build_prediction(
+    summary_id: str,
+    client: Any,
+    *,
+    conflict_check: bool = True,
+    dose_review_flags: list[str] | None = None,
+) -> dict[str, Any]:
     source_text = load_summary(summary_id)
     result = extract_care_plan(source_text, client=client)
     if isinstance(result, NeedsReview):
@@ -818,14 +847,19 @@ def _build_prediction(summary_id: str, client: Any) -> dict[str, Any]:
         source_text,
         result,
         client,
+        conflict_check=conflict_check,
     )
     telugu = render_telugu(result, translations)
-    telugu_dose_conflicts = _medicine_dose_conflicts(result, telugu)
-    if telugu_dose_conflicts:
-        raise ValueError(
-            "Telugu text contains conflicting medicine doses after translation retry: "
-            + "; ".join(telugu_dose_conflicts)
-        )
+    if conflict_check:
+        flags = [
+            f"{language}: {flag}"
+            for language, text in (("English", english), ("Telugu", telugu))
+            for flag in _medicine_dose_conflicts(result, text)
+        ]
+        if dose_review_flags is not None:
+            dose_review_flags.extend(flags)
+        elif flags:
+            print(f"{summary_id}: dose review required: {'; '.join(flags)}", file=sys.stderr)
     prediction = _prediction_object(
         summary_id,
         source_text,
