@@ -451,6 +451,43 @@ def test_taper_dose_and_duration_combine_all_steps(
     assert parsed.duration_text == f"{expected_days} days"
 
 
+def test_taper_with_slot_schedules_and_then_stop() -> None:
+    source = (
+        "T. Prednisolone 30 mg 1-0-0 x 5 days, then 20 mg 1-0-0 x 5 days, "
+        "then 10 mg 1-0-0 x 5 days, then stop (after breakfast)"
+    )
+    parsed = parse_medication_segment(number_segments(source)[0])
+
+    assert parsed is not None
+    assert parsed.dose == "30 mg then 20 mg then 10 mg"
+    assert parsed.duration_text == "15 days"
+    assert parsed.duration_days == 15
+
+
+def test_taper_with_frequency_words_totals_all_four_durations() -> None:
+    source = (
+        "T. Wysolone 40 mg once daily in the morning for 3 days, "
+        "then 30 mg once daily in the morning for 3 days, "
+        "then 20 mg once daily in the morning for 3 days, "
+        "then 10 mg once daily in the morning for 3 days"
+    )
+    parsed = parse_medication_segment(number_segments(source)[0])
+
+    assert parsed is not None
+    assert parsed.dose == "40 mg then 30 mg then 20 mg then 10 mg"
+    assert parsed.duration_text == "12 days"
+    assert parsed.duration_days == 12
+
+
+def test_single_course_without_then_is_unchanged() -> None:
+    parsed = parse_medication_segment(number_segments("T. Prednisolone 30 mg x 5 days")[0])
+
+    assert parsed is not None
+    assert parsed.dose == "30 mg"
+    assert parsed.duration_text == "5 days"
+    assert parsed.duration_days == 5
+
+
 def test_frequency_schedule_without_unit_is_not_included_in_dose() -> None:
     parsed = parse_medication_segment(number_segments("T. X 500 mg 1-0-0")[0])
 

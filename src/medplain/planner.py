@@ -1036,7 +1036,7 @@ def _parse_medication_dose(
 
 
 def _parse_medication_taper_dose(segment_text: str) -> str | None:
-    steps = re.split(r"\bthen\b", segment_text, flags=re.IGNORECASE)
+    steps = _medication_taper_steps(segment_text)
     if len(steps) < 2:
         return None
     doses = []
@@ -1048,6 +1048,18 @@ def _parse_medication_taper_dose(segment_text: str) -> str | None:
     if any(dose is None for dose in doses):
         return None
     return " then ".join(dose for dose in doses if dose is not None)
+
+
+def _medication_taper_steps(segment_text: str) -> list[str]:
+    parts = re.split(r"\bthen\b", segment_text, flags=re.IGNORECASE)
+    if len(parts) < 2:
+        return []
+    steps = [parts[0]]
+    for part in parts[1:]:
+        if re.match(r"\s*stop\b", part, re.IGNORECASE):
+            break
+        steps.append(part)
+    return steps
 
 
 def normalize_medication_dose(value: str | None) -> str | None:
@@ -1181,7 +1193,7 @@ def _medication_dose_match(segment_text: str) -> re.Match[str] | None:
 
 
 def _parse_medication_duration(segment_text: str) -> tuple[str | None, int | None]:
-    steps = re.split(r"\bthen\b", segment_text, flags=re.IGNORECASE)
+    steps = _medication_taper_steps(segment_text)
     if len(steps) > 1:
         durations = [_parse_single_medication_duration(step) for step in steps]
         if all(days is not None for _, days in durations):
