@@ -10,18 +10,28 @@ import {
   SectionTitle,
   textStyles,
 } from '@/components/PatientScreen';
-import plans from '@/data/plans';
+import { useCurrentPatientBundle } from '@/hooks/useCurrentPatientBundle';
 import { useSession } from '@/state/SessionContext';
 
 export default function VoiceScreen() {
   const { currentUser, reviews } = useSession();
-  const bundle = plans[currentUser?.dataId ?? 'patient-a'];
+  const bundle = useCurrentPatientBundle();
   const [speaking, setSpeaking] = useState(false);
-  const review = reviews[bundle.id];
 
   useEffect(() => () => {
     void Speech.stop();
   }, []);
+
+  if (!bundle) {
+    return (
+      <PatientScreen title="Voice">
+        <Card>
+          <Text style={textStyles.body}>No patient plan is selected.</Text>
+        </Card>
+      </PatientScreen>
+    );
+  }
+  const review = reviews[bundle.id];
 
   const speak = () => {
     setSpeaking(true);

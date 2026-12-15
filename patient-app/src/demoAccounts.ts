@@ -1,5 +1,6 @@
 export type DemoRole = 'clinician' | 'patient';
-export type PatientDataId = 'patient-a' | 'patient-b';
+export type BundledPatientDataId = 'patient-a' | 'patient-b';
+export type PatientDataId = BundledPatientDataId | `patient-created-${string}`;
 export type PatientLanguage = 'en' | 'te';
 
 export interface DemoAccount {
@@ -8,6 +9,21 @@ export interface DemoAccount {
   role: DemoRole;
   dataId: PatientDataId;
   language: PatientLanguage;
+  age?: number;
+  isCreated?: boolean;
+}
+
+export interface NewPatientInput {
+  name: string;
+  age: number;
+  language: PatientLanguage;
+  diagnosis: string;
+  dischargeSummary: string;
+}
+
+export interface CreatedPatientProfile extends NewPatientInput {
+  id: PatientDataId;
+  samplePlanId: BundledPatientDataId;
 }
 
 export const demoAccounts: DemoAccount[] = [

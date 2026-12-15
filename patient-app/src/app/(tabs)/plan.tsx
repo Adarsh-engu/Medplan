@@ -1,5 +1,6 @@
-import { useMemo, useState } from 'react';
+import { useState } from 'react';
 import { Pressable, StyleSheet, Text, TextInput, View } from 'react-native';
+import { router } from 'expo-router';
 
 import {
   Card,
@@ -10,16 +11,22 @@ import {
   textStyles,
 } from '@/components/PatientScreen';
 import { useSession } from '@/state/SessionContext';
-import plans from '@/data/plans';
+import { useCurrentPatientBundle } from '@/hooks/useCurrentPatientBundle';
 
 export default function PlanScreen() {
   const { currentUser, reviews, reviewPlan } = useSession();
   const [reviewer, setReviewer] = useState('');
   const [note, setNote] = useState('');
-  const bundle = useMemo(
-    () => plans[currentUser?.dataId ?? 'patient-a'],
-    [currentUser?.dataId],
-  );
+  const bundle = useCurrentPatientBundle();
+  if (!bundle) {
+    return (
+      <PatientScreen title="Plan">
+        <Card>
+          <Text style={textStyles.body}>No patient plan is selected.</Text>
+        </Card>
+      </PatientScreen>
+    );
+  }
   const review = reviews[bundle.id];
 
   if (!bundle.review.verified && !review && currentUser?.role === 'patient') {
@@ -31,6 +38,15 @@ export default function PlanScreen() {
       title="Your plan"
       subtitle={bundle.language === 'te' ? 'డిశ్చార్జ్ తర్వాత మీ సంరక్షణ ప్రణాళిక' : 'Your discharge care plan'}
     >
+      {currentUser?.role === 'clinician' ? (
+        <Pressable
+          accessibilityRole="button"
+          onPress={() => router.push('/new-patient')}
+          style={({ pressed }) => [styles.newPatientButton, pressed && styles.pressed]}
+        >
+          <Text style={styles.newPatientText}>+ New patient</Text>
+        </Pressable>
+      ) : null}
       {!bundle.review.verified ? (
         <Card>
           <SectionTitle>Review required</SectionTitle>
@@ -228,6 +244,20 @@ const styles = StyleSheet.create({
   },
   reviewButtonText: {
     color: '#FFFFFF',
+    fontWeight: '700',
+  },
+  newPatientButton: {
+    alignSelf: 'flex-start',
+    paddingHorizontal: 14,
+    paddingVertical: 10,
+    borderWidth: 1,
+    borderColor: colors.accent,
+    borderRadius: 10,
+    backgroundColor: '#FFFFFF',
+  },
+  newPatientText: {
+    color: colors.accent,
+    fontSize: 14,
     fontWeight: '700',
   },
 });

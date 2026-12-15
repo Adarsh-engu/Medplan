@@ -1,11 +1,20 @@
 import { Card, PatientScreen, ReviewPending, SectionTitle, textStyles } from '@/components/PatientScreen';
-import plans from '@/data/plans';
+import { useCurrentPatientBundle } from '@/hooks/useCurrentPatientBundle';
 import { useSession } from '@/state/SessionContext';
 import { Text, View } from 'react-native';
 
 export default function FridgeSheetScreen() {
   const { currentUser, reviews } = useSession();
-  const bundle = plans[currentUser?.dataId ?? 'patient-a'];
+  const bundle = useCurrentPatientBundle();
+  if (!bundle) {
+    return (
+      <PatientScreen title="Fridge sheet">
+        <Card>
+          <Text style={textStyles.body}>No patient plan is selected.</Text>
+        </Card>
+      </PatientScreen>
+    );
+  }
   if (!bundle.review.verified && !reviews[bundle.id] && currentUser?.role === 'patient') {
     return <ReviewPending bundle={bundle} />;
   }

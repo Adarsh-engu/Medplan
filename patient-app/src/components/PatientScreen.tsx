@@ -21,17 +21,29 @@ interface PatientScreenProps extends PropsWithChildren {
 }
 
 export function PatientScreen({ title, subtitle, children }: PatientScreenProps) {
-  const { currentUser, reviewStorageError } = useSession();
+  const { currentUser, currentPatientId, createdPatients, reviewStorageError } = useSession();
+  const createdPatient = createdPatients.find((patient) => patient.id === currentPatientId);
 
   return (
     <SafeAreaView style={styles.safeArea} edges={['top']}>
       <ScrollView contentContainerStyle={styles.content}>
         <View style={styles.heading}>
-          <Text style={styles.eyebrow}>{currentUser?.name ?? 'Patient demo'}</Text>
+          <Text style={styles.eyebrow}>
+            {createdPatient
+              ? `${createdPatient.name} · age ${createdPatient.age}`
+              : currentUser?.name ?? 'Patient demo'}
+          </Text>
           <Text style={styles.title}>{title}</Text>
           {subtitle ? <Text style={styles.subtitle}>{subtitle}</Text> : null}
         </View>
         {reviewStorageError ? <Text style={styles.storageError}>{reviewStorageError}</Text> : null}
+        {createdPatient ? (
+          <View style={styles.sampleNotice}>
+            <Text style={styles.sampleNoticeText}>
+              sample plan, generation not wired yet.
+            </Text>
+          </View>
+        ) : null}
         {children}
       </ScrollView>
     </SafeAreaView>
@@ -134,5 +146,16 @@ const styles = StyleSheet.create({
     color: '#A33131',
     fontSize: 13,
     lineHeight: 19,
+  },
+  sampleNotice: {
+    paddingHorizontal: 12,
+    paddingVertical: 8,
+    borderRadius: 8,
+    backgroundColor: '#FFF4D6',
+  },
+  sampleNoticeText: {
+    color: '#765111',
+    fontSize: 13,
+    fontWeight: '600',
   },
 });

@@ -10,20 +10,29 @@ import {
   type PropsWithChildren,
 } from 'react';
 
-import type { DemoAccount, PatientDataId } from '@/demoAccounts';
+import type {
+  BundledPatientDataId,
+  CreatedPatientProfile,
+  DemoAccount,
+  NewPatientInput,
+  PatientDataId,
+} from '@/demoAccounts';
 import type { LocalReviewRecord } from '@/types/carePlan';
 
 const REVIEW_KEY_PREFIX = '@patient-app/review:';
-const PATIENT_DATA_IDS: readonly PatientDataId[] = ['patient-a', 'patient-b'];
+const PATIENTS_STORAGE_KEY = '@patient-app/patients';
 
 interface SessionValue {
   currentUser: DemoAccount | null;
+  currentPatientId: PatientDataId | null;
+  createdPatients: CreatedPatientProfile[];
   signIn: (user: DemoAccount) => void;
   signOut: () => void;
   reviews: Partial<Record<PatientDataId, LocalReviewRecord>>;
   reviewPlan: (id: PatientDataId, record: LocalReviewRecord) => void;
   clearSavedReviews: () => void;
-  reviewsLoaded: boolean;
+  createPatient: (input: NewPatientInput) => Promise<CreatedPatientProfile>;
+  localDataLoaded: boolean;
   reviewStorageError: string | null;
 }
 
@@ -46,36 +55,114 @@ function isLocalReviewRecord(value: unknown): value is LocalReviewRecord {
   );
 }
 
+function isPatientDataId(value: string): value is PatientDataId {
+  return (
+    value === 'patient-a' ||
+    value === 'patient-b' ||
+    (value.startsWith('patient-created-') && value.length > 'patient-created-'.length)
+  );
+}
+
+function isCreatedPatientProfile(value: unknown): value is CreatedPatientProfile {
+  if (!value || typeof value !== 'object') {
+    return false;
+  }
+  const id = Reflect.get(value, 'id');
+  const name = Reflect.get(value, 'name');
+  const age = Reflect.get(value, 'age');
+  const language = Reflect.get(value, 'language');
+  const diagnosis = Reflect.get(value, 'diagnosis');
+  const dischargeSummary = Reflect.get(value, 'dischargeSummary');
+  const samplePlanId = Reflect.get(value, 'samplePlanId');
+
+  return (
+    typeof id === 'string' &&
+    id.startsWith('patient-created-') &&
+    isPatientDataId(id) &&
+    typeof name === 'string' &&
+    name.trim().length > 0 &&
+    typeof age === 'number' &&
+    Number.isInteger(age) &&
+    age > 0 &&
+    age <= 130 &&
+    (language === 'en' || language === 'te') &&
+    typeof diagnosis === 'string' &&
+    diagnosis.trim().length > 0 &&
+    typeof dischargeSummary === 'string' &&
+    dischargeSummary.trim().length > 0 &&
+    (samplePlanId === 'patient-a' || samplePlanId === 'patient-b')
+  );
+}
+
+function parseCreatedPatients(json: string): CreatedPatientProfile[] {
+  const value: unknown = JSON.parse(json);
+  if (!Array.isArray(value)) {
+    throw new Error('Stored patient list must be an array.');
+  }
+  const patients: CreatedPatientProfile[] = [];
+  for (const patient of value) {
+    if (!isCreatedPatientProfile(patient)) {
+      throw new Error('Stored patient has an invalid shape.');
+    }
+    if (patients.some((item) => item.id === patient.id)) {
+      throw new Error(`Duplicate stored patient ID: ${patient.id}`);
+    }
+    patients.push(patient);
+  }
+  return patients;
+}
+
 function errorMessage(error: unknown) {
   return error instanceof Error ? error.message : String(error);
 }
 
+function matchingSamplePlan(diagnosis: string): BundledPatientDataId {
+  const normalized = diagnosis.toLowerCase();
+  if (/\b(?:post[- ]?(?:surgical|operative|op)|surg(?:ery|ical)|appendectom)\b/.test(normalized)) {
+    return 'patient-a';
+  }
+  if (/\b(?:chronic|diabet(?:es|ic)?|hypertension|asthma)\b/.test(normalized)) {
+    return 'patient-b';
+  }
+  return 'patient-a';
+}
+
 export function SessionProvider({ children }: PropsWithChildren) {
   const [currentUser, setCurrentUser] = useState<DemoAccount | null>(null);
+  const [currentPatientId, setCurrentPatientId] = useState<PatientDataId | null>(null);
+  const [createdPatients, setCreatedPatients] = useState<CreatedPatientProfile[]>([]);
   const [reviews, setReviews] = useState<Partial<Record<PatientDataId, LocalReviewRecord>>>({});
-  const [reviewsLoaded, setReviewsLoaded] = useState(false);
+  const [localDataLoaded, setLocalDataLoaded] = useState(false);
   const [reviewStorageError, setReviewStorageError] = useState<string | null>(null);
   const storageQueue = useRef<Promise<void>>(Promise.resolve());
 
   useEffect(() => {
     let active = true;
 
-    const loadReviews = async () => {
-      try {
-        const stored = await AsyncStorage.multiGet(
-          PATIENT_DATA_IDS.map((id) => `${REVIEW_KEY_PREFIX}${id}`),
-        );
-        const loaded: Partial<Record<PatientDataId, LocalReviewRecord>> = {};
-        const errors: string[] = [];
+    const loadLocalData = async () => {
+      const errors: string[] = [];
+      let loadedPatients: CreatedPatientProfile[] = [];
+      const loadedReviews: Partial<Record<PatientDataId, LocalReviewRecord>> = {};
 
-        for (const [key, json] of stored) {
+      try {
+        const savedPatients = await AsyncStorage.getItem(PATIENTS_STORAGE_KEY);
+        if (savedPatients !== null) {
+          loadedPatients = parseCreatedPatients(savedPatients);
+        }
+      } catch (error) {
+        errors.push(`patients: ${errorMessage(error)}`);
+      }
+
+      try {
+        const allKeys = await AsyncStorage.getAllKeys();
+        const reviewKeys = allKeys.filter((key) => key.startsWith(REVIEW_KEY_PREFIX));
+        const savedReviews = reviewKeys.length ? await AsyncStorage.multiGet(reviewKeys) : [];
+        for (const [key, json] of savedReviews) {
           if (json === null) {
             continue;
           }
-          const id = PATIENT_DATA_IDS.find(
-            (patientId) => key === `${REVIEW_KEY_PREFIX}${patientId}`,
-          );
-          if (!id) {
+          const idText = key.slice(REVIEW_KEY_PREFIX.length);
+          if (!isPatientDataId(idText)) {
             errors.push(`Unexpected review key: ${key}`);
             continue;
           }
@@ -84,35 +171,39 @@ export function SessionProvider({ children }: PropsWithChildren) {
             if (!isLocalReviewRecord(record)) {
               throw new Error('Stored review has an invalid shape.');
             }
-            loaded[id] = record;
+            loadedReviews[idText] = record;
           } catch (error) {
-            errors.push(`${id}: ${errorMessage(error)}`);
+            errors.push(`${idText}: ${errorMessage(error)}`);
           }
         }
-
-        if (active) {
-          setReviews(loaded);
-          setReviewStorageError(
-            errors.length
-              ? `Could not load saved reviews (${errors.join('; ')}).`
-              : null,
-          );
-        }
       } catch (error) {
-        if (active) {
-          setReviewStorageError(`Could not load saved reviews: ${errorMessage(error)}`);
-        }
-      } finally {
-        if (active) {
-          setReviewsLoaded(true);
-        }
+        errors.push(`reviews: ${errorMessage(error)}`);
+      }
+
+      if (active) {
+        setCreatedPatients(loadedPatients);
+        setReviews(loadedReviews);
+        setReviewStorageError(
+          errors.length ? `Could not load saved data (${errors.join('; ')}).` : null,
+        );
+        setLocalDataLoaded(true);
       }
     };
 
-    void loadReviews();
+    void loadLocalData();
     return () => {
       active = false;
     };
+  }, []);
+
+  const signIn = useCallback((user: DemoAccount) => {
+    setCurrentUser(user);
+    setCurrentPatientId(user.dataId);
+  }, []);
+
+  const signOut = useCallback(() => {
+    setCurrentUser(null);
+    setCurrentPatientId(null);
   }, []);
 
   const reviewPlan = useCallback(
@@ -136,29 +227,99 @@ export function SessionProvider({ children }: PropsWithChildren) {
     setReviews({});
     storageQueue.current = storageQueue.current
       .catch(() => undefined)
-      .then(() =>
-        AsyncStorage.multiRemove(
-          PATIENT_DATA_IDS.map((id) => `${REVIEW_KEY_PREFIX}${id}`),
-        ),
-      )
+      .then(async () => {
+        const keys = await AsyncStorage.getAllKeys();
+        const reviewKeys = keys.filter((key) => key.startsWith(REVIEW_KEY_PREFIX));
+        if (reviewKeys.length) {
+          await AsyncStorage.multiRemove(reviewKeys);
+        }
+      })
       .then(() => setReviewStorageError(null))
       .catch((error: unknown) => {
         setReviewStorageError(`Could not clear saved reviews: ${errorMessage(error)}`);
       });
   }, []);
 
+  const createPatient = useCallback(
+    async (input: NewPatientInput) => {
+      if (currentUser?.role !== 'clinician') {
+        throw new Error('Only a clinician demo account can add a patient.');
+      }
+      const name = input.name.trim();
+      const diagnosis = input.diagnosis.trim();
+      const dischargeSummary = input.dischargeSummary.trim();
+      if (
+        !name ||
+        !diagnosis ||
+        !dischargeSummary ||
+        !Number.isInteger(input.age) ||
+        input.age <= 0 ||
+        input.age > 130
+      ) {
+        throw new Error('Enter a name, valid age, diagnosis, and discharge summary.');
+      }
+
+      let id = `patient-created-${Date.now().toString(36)}` as const;
+      let suffix = 1;
+      while (createdPatients.some((patient) => patient.id === id)) {
+        id = `patient-created-${Date.now().toString(36)}-${suffix}` as const;
+        suffix += 1;
+      }
+
+      // TODO: Wire discharge-summary generation here; until then this profile uses a sample plan.
+      const patient: CreatedPatientProfile = {
+        id,
+        name,
+        age: input.age,
+        language: input.language,
+        diagnosis,
+        dischargeSummary,
+        samplePlanId: matchingSamplePlan(diagnosis),
+      };
+      const updated = [...createdPatients, patient];
+      setCreatedPatients(updated);
+      setCurrentPatientId(patient.id);
+
+      storageQueue.current = storageQueue.current
+        .catch(() => undefined)
+        .then(() => AsyncStorage.setItem(PATIENTS_STORAGE_KEY, JSON.stringify(updated)))
+        .then(() => setReviewStorageError(null))
+        .catch((error: unknown) => {
+          setReviewStorageError(`Could not save this patient: ${errorMessage(error)}`);
+        });
+      await storageQueue.current;
+      return patient;
+    },
+    [createdPatients, currentUser],
+  );
+
   const value = useMemo<SessionValue>(
     () => ({
       currentUser,
-      signIn: setCurrentUser,
-      signOut: () => setCurrentUser(null),
+      currentPatientId,
+      createdPatients,
+      signIn,
+      signOut,
       reviews,
       reviewPlan,
       clearSavedReviews,
-      reviewsLoaded,
+      createPatient,
+      localDataLoaded,
       reviewStorageError,
     }),
-    [clearSavedReviews, currentUser, reviewPlan, reviewStorageError, reviews, reviewsLoaded],
+    [
+      clearSavedReviews,
+      createPatient,
+      currentPatientId,
+      currentUser,
+      createdPatients,
+      localDataLoaded,
+      reviewPlan,
+      reviewStorageError,
+      reviews,
+      signIn,
+      signOut,
+    ],
   );
 
   return <SessionContext.Provider value={value}>{children}</SessionContext.Provider>;

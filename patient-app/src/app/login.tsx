@@ -2,6 +2,7 @@ import { Redirect, router } from 'expo-router';
 import { Pressable, SafeAreaView, ScrollView, StyleSheet, Text, View } from 'react-native';
 
 import { demoAccounts } from '@/demoAccounts';
+import type { DemoAccount } from '@/demoAccounts';
 import { colors } from '@/components/PatientScreen';
 import { useSession } from '@/state/SessionContext';
 
@@ -9,13 +10,26 @@ export default function LoginScreen() {
   const {
     currentUser,
     signIn,
+    createdPatients,
     clearSavedReviews,
-    reviewsLoaded,
+    localDataLoaded,
     reviewStorageError,
   } = useSession();
   if (currentUser) {
     return <Redirect href="/(tabs)/plan" />;
   }
+  const accounts: DemoAccount[] = [
+    ...demoAccounts,
+    ...createdPatients.map((patient) => ({
+      id: patient.id,
+      name: patient.name,
+      role: 'patient' as const,
+      dataId: patient.id,
+      language: patient.language,
+      age: patient.age,
+      isCreated: true,
+    })),
+  ];
 
   return (
     <SafeAreaView style={styles.safeArea}>
@@ -26,18 +40,18 @@ export default function LoginScreen() {
           <Text style={styles.subtitle}>Choose a demo account to continue.</Text>
         </View>
         <View style={styles.accountList}>
-          {demoAccounts.map((account) => (
+          {accounts.map((account) => (
             <Pressable
               key={account.id}
               accessibilityRole="button"
-              disabled={!reviewsLoaded}
+              disabled={!localDataLoaded}
               onPress={() => {
                 signIn(account);
                 router.replace('/(tabs)/plan');
               }}
               style={({ pressed }) => [
                 styles.account,
-                !reviewsLoaded && styles.disabled,
+                !localDataLoaded && styles.disabled,
                 pressed && styles.pressed,
               ]}
             >
@@ -46,6 +60,7 @@ export default function LoginScreen() {
                 <Text style={styles.accountRole}>
                   {account.role === 'patient' ? 'Patient' : 'Clinician'} ·{' '}
                   {account.language === 'te' ? 'Telugu' : 'English'}
+                  {account.age ? ` · age ${account.age}` : ''}
                 </Text>
               </View>
               <Text style={styles.arrow}>›</Text>
@@ -53,12 +68,12 @@ export default function LoginScreen() {
           ))}
         </View>
         <Text style={styles.note}>
-          {reviewsLoaded
+          {localDataLoaded
             ? 'Demo sign-in is local. No password or server account is used.'
-            : 'Loading saved reviews…'}
+            : 'Loading local patients and reviews…'}
         </Text>
         {reviewStorageError ? <Text style={styles.error}>{reviewStorageError}</Text> : null}
-        {reviewsLoaded ? (
+        {localDataLoaded ? (
           <Pressable
             accessibilityRole="button"
             onPress={clearSavedReviews}
