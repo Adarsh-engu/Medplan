@@ -81,8 +81,13 @@ Advice lines must be rewritten in your own words, not reused from the discharge 
 of four or more consecutive words may be copied from the source. Preserve the medical meaning
 exactly: do not add, drop, or change any medical instruction or fact. Keep medication names,
 strengths, frequencies, routes, dates, warning symptoms, and action thresholds accurate. Do not
-name or guess the patient's previous medicines. Return only the rewritten plan text."""
+name or guess the patient's previous medicines. Every medicine name, dose, frequency, duration,
+and follow-up date listed in the structured details must appear exactly as written. Do not omit
+any medicine or date. Keep sentences short and plain, use common words, give one instruction per
+sentence, avoid long clauses, and aim for a Flesch-Kincaid grade of 8 or below. Return only the
+rewritten plan text."""
 _PLAIN_TEXT_COPY_THRESHOLD = 0.30
+_PLAIN_TEXT_GRADE_THRESHOLD = 9
 
 _TOP_LEVEL_KEYS = {
     "summary_id",
@@ -237,6 +242,8 @@ def _prediction_object(
     plain_text_en: str,
     translation_text: str,
     plain_text_copy_share: float | None = None,
+    plain_text_en_grade: float | None = None,
+    plain_text_en_missing_items: int | None = None,
 ) -> dict[str, Any]:
     medicines = []
     for medication in plan.medications:
@@ -316,6 +323,14 @@ def _prediction_object(
     }
     if plain_text_copy_share is not None:
         prediction["plain_text_en_copy_share"] = plain_text_copy_share
+    if plain_text_en_grade is not None and plain_text_en_missing_items is not None:
+        if (
+            plain_text_copy_share is not None
+            or plain_text_en_grade > _PLAIN_TEXT_GRADE_THRESHOLD
+            or plain_text_en_missing_items
+        ):
+            prediction["plain_text_en_grade"] = plain_text_en_grade
+            prediction["plain_text_en_missing_items"] = plain_text_en_missing_items
     return prediction
 
 
@@ -352,18 +367,59 @@ def _ensure_previous_medicines_sentence(text: str, plan: CarePlan) -> str:
     return f"{text.rstrip()}\n{required_sentence}" if text.strip() else required_sentence
 
 
-def _plain_text_prompt(source_text: str, draft: str, *, stricter: bool) -> str:
+def _plain_text_required_items(plan: CarePlan) -> list[str]:
+    required: list[str] = []
+    for medication in plan.medications:
+        required.extend(
+            value
+            for value in (
+                medication.name,
+                medication.dose,
+                medication.frequency,
+                medication.duration_text
+                or (
+                    f"{medication.duration_days} days"
+                    if medication.duration_days is not None
+                    else None
+                ),
+            )
+            if value
+        )
+    for follow_up in plan.follow_ups:
+        if follow_up.when:
+            required.append(follow_up.when)
+        required.extend(_DATE_CANDIDATE.findall(follow_up.instruction))
+    return list(dict.fromkeys(required))
+
+
+def _plain_text_missing_items(plan: CarePlan, text: str) -> list[str]:
+    return [item for item in _plain_text_required_items(plan) if item not in text]
+
+
+def _plain_text_prompt(
+    source_text: str,
+    draft: str,
+    plan: CarePlan,
+    *,
+    stricter: bool,
+) -> str:
+    required_items = _plain_text_required_items(plan)
     stricter_instruction = (
-        "\nYour previous draft copied too much from the source. Rewrite it again, changing every "
-        "advice line so no four consecutive words appear in the same order in the source. "
-        "Preserve every medical meaning exactly; do not add, drop, or alter instructions."
+        "\nYour previous draft failed one or more checks. Rewrite it again. Include every item "
+        "below exactly as written, especially all medicine names, doses, frequencies, durations, "
+        "and follow-up dates. Use short, plain sentences, one instruction per sentence, and aim "
+        "for a grade of 8 or below. Do not drop, add, or alter any medical meaning. No four "
+        "consecutive words may be copied from the source."
         if stricter
         else ""
     )
     return (
         "Rewrite the draft based on the source summary. Preserve all facts and instructions "
-        "without adding or omitting anything."
-        f"{stricter_instruction}\n\nSource summary:\n{source_text}\n\n"
+        "without adding or omitting anything. Keep every structured medicine detail and "
+        "follow-up date exactly as written in the required list below."
+        f"{stricter_instruction}\n\nRequired structured details:\n"
+        f"{chr(10).join(f'- {item}' for item in required_items)}\n\n"
+        f"Source summary:\n{source_text}\n\n"
         f"Care-plan draft:\n{draft}"
     )
 
@@ -372,12 +428,14 @@ def _generate_plain_text_en(
     source_text: str,
     plan: CarePlan,
     client: Any,
-) -> tuple[str, float]:
-    """Generate rewritten plain English and measure its source-copy share."""
+) -> tuple[str, float, float, int]:
+    """Generate plain English and measure copying, detail coverage, and readability."""
     draft = render_english(plan)
     model = os.getenv("LLM_MODEL", "llama3.1:8b")
     plain_text = ""
     copy_share = 0.0
+    grade = 0.0
+    missing_items: list[str] = []
     for attempt in range(2):
         response = client.chat.completions.create(
             model=model,
@@ -385,7 +443,12 @@ def _generate_plain_text_en(
                 {"role": "system", "content": _PLAIN_TEXT_SYSTEM_PROMPT},
                 {
                     "role": "user",
-                    "content": _plain_text_prompt(source_text, draft, stricter=attempt == 1),
+                    "content": _plain_text_prompt(
+                        source_text,
+                        draft,
+                        plan,
+                        stricter=attempt == 1,
+                    ),
                 },
             ],
             temperature=0,
@@ -396,9 +459,15 @@ def _generate_plain_text_en(
             raise ValueError("plain-language generation returned empty text")
         plain_text = _ensure_previous_medicines_sentence(plain_text, plan)
         copy_share = _plain_text_copy_share(source_text, plain_text)
-        if copy_share <= _PLAIN_TEXT_COPY_THRESHOLD:
+        grade = _flesch_kincaid_grade(plain_text)
+        missing_items = _plain_text_missing_items(plan, plain_text)
+        if (
+            copy_share <= _PLAIN_TEXT_COPY_THRESHOLD
+            and grade <= _PLAIN_TEXT_GRADE_THRESHOLD
+            and not missing_items
+        ):
             break
-    return plain_text, copy_share
+    return plain_text, copy_share, grade, len(missing_items)
 
 
 def _minimal_prediction(summary_id: str) -> dict[str, Any]:
@@ -492,6 +561,21 @@ def _prediction_errors(prediction: Any, expected_id: str | None = None) -> list[
             errors.append("plain_text_en_copy_share must be a finite number between 0 and 1")
         elif not math.isfinite(float(copy_share)) or not 0 <= copy_share <= 1:
             errors.append("plain_text_en_copy_share must be a finite number between 0 and 1")
+    plain_text_grade = prediction.get("plain_text_en_grade")
+    if plain_text_grade is not None:
+        if isinstance(plain_text_grade, bool) or not isinstance(plain_text_grade, (int, float)):
+            errors.append("plain_text_en_grade must be a finite number")
+        else:
+            try:
+                if not math.isfinite(float(plain_text_grade)):
+                    errors.append("plain_text_en_grade must be a finite number")
+            except OverflowError:
+                errors.append("plain_text_en_grade must be a finite number")
+    missing_items = prediction.get("plain_text_en_missing_items")
+    if missing_items is not None and (
+        isinstance(missing_items, bool) or not isinstance(missing_items, int) or missing_items < 0
+    ):
+        errors.append("plain_text_en_missing_items must be a non-negative integer")
 
     care_plan = prediction.get("care_plan")
     errors.extend(_required_key_errors(care_plan, _CARE_PLAN_KEYS, "care_plan"))
@@ -655,7 +739,11 @@ def _build_prediction(summary_id: str, client: Any) -> dict[str, Any]:
     if isinstance(result, NeedsReview):
         raise ValueError(f"planner needs review: {result.reason or 'no validated care plan'}")
     translations = translate_plan_items(result, client=client)
-    english, copy_share = _generate_plain_text_en(source_text, result, client)
+    english, copy_share, grade, missing_items = _generate_plain_text_en(
+        source_text,
+        result,
+        client,
+    )
     telugu = render_telugu(result, translations)
     prediction = _prediction_object(
         summary_id,
@@ -664,6 +752,8 @@ def _build_prediction(summary_id: str, client: Any) -> dict[str, Any]:
         english,
         telugu,
         plain_text_copy_share=(copy_share if copy_share > _PLAIN_TEXT_COPY_THRESHOLD else None),
+        plain_text_en_grade=grade,
+        plain_text_en_missing_items=missing_items,
     )
     errors = _prediction_errors(prediction, summary_id)
     if errors:

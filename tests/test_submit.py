@@ -101,12 +101,14 @@ def test_plain_text_generation_handles_previous_medicines_flag(
     client = MagicMock()
     client.chat.completions.create.return_value.choices[
         0
-    ].message.content = "Your treatment is outlined below."
+    ].message.content = "Take 500 mg. Use Metformin twice daily for one week. Review on 01/02/2026."
 
-    plain_text, _ = submit._generate_plain_text_en(source, plan, client)
+    plain_text, _, grade, missing_items = submit._generate_plain_text_en(source, plan, client)
 
     sentence = "Continue the medicines you were already taking as before."
     assert (sentence in plain_text) is continue_previous
+    assert grade <= submit._PLAIN_TEXT_GRADE_THRESHOLD
+    assert missing_items == 0
 
 
 def test_plain_text_generation_retries_high_copy_share_once_and_returns_share() -> None:
@@ -115,15 +117,126 @@ def test_plain_text_generation_retries_high_copy_share_once_and_returns_share() 
     client = MagicMock()
     client.chat.completions.create.return_value.choices[0].message.content = source
 
-    plain_text, copy_share = submit._generate_plain_text_en(source, plan, client)
+    plain_text, copy_share, grade, missing_items = submit._generate_plain_text_en(
+        source,
+        plan,
+        client,
+    )
 
     assert plain_text == source
     assert copy_share > 0.30
+    assert missing_items == 0
+    assert grade <= submit._PLAIN_TEXT_GRADE_THRESHOLD
     assert client.chat.completions.create.call_count == 2
     retry_prompt = client.chat.completions.create.call_args_list[1].kwargs["messages"][1]["content"]
-    assert "Your previous draft copied too much" in retry_prompt
-    prediction = submit._prediction_object("H2S-001", source, plan, plain_text, "", copy_share)
+    assert "Your previous draft failed one or more checks" in retry_prompt
+    prediction = submit._prediction_object(
+        "H2S-001",
+        source,
+        plan,
+        plain_text,
+        "",
+        copy_share,
+        grade,
+        missing_items,
+    )
     assert prediction["plain_text_en_copy_share"] == copy_share
+    assert prediction["plain_text_en_grade"] == grade
+    assert prediction["plain_text_en_missing_items"] == 0
+
+
+def test_plain_text_missing_medicine_name_triggers_retry() -> None:
+    source = mapping_summary()
+    plan = plan_for(source).model_copy(update={"continue_previous_medications": False})
+    client = MagicMock()
+    client.chat.completions.create.side_effect = [
+        SimpleNamespace(
+            choices=[
+                SimpleNamespace(
+                    message=SimpleNamespace(
+                        content=("Take 500 mg. Use twice daily for one week. Review on 01/02/2026.")
+                    )
+                )
+            ]
+        ),
+        SimpleNamespace(
+            choices=[
+                SimpleNamespace(
+                    message=SimpleNamespace(
+                        content=(
+                            "Take 500 mg. Use Metformin twice daily for one week. "
+                            "Review on 01/02/2026."
+                        )
+                    )
+                )
+            ]
+        ),
+    ]
+
+    plain_text, _, _, missing_items = submit._generate_plain_text_en(source, plan, client)
+
+    assert "Metformin" in plain_text
+    assert missing_items == 0
+    assert client.chat.completions.create.call_count == 2
+    retry_prompt = client.chat.completions.create.call_args_list[1].kwargs["messages"][1]["content"]
+    assert "Include every item below exactly as written" in retry_prompt
+    assert "- Metformin" in retry_prompt
+
+
+def test_plain_text_high_grade_is_detected_and_recorded_after_retry() -> None:
+    source = mapping_summary()
+    plan = plan_for(source).model_copy(update={"continue_previous_medications": False})
+    verbose_rewrite = (
+        "Take 500 mg. Use Metformin twice daily for one week. Review on 01/02/2026. "
+        "The individualized therapeutic implementation requires comprehensive coordination "
+        "and communication with multidisciplinary clinical professionals regarding medication "
+        "administration and subsequent evaluation."
+    )
+    client = MagicMock()
+    client.chat.completions.create.return_value.choices[0].message.content = verbose_rewrite
+
+    plain_text, copy_share, grade, missing_items = submit._generate_plain_text_en(
+        source,
+        plan,
+        client,
+    )
+
+    assert plain_text == verbose_rewrite
+    assert copy_share <= 0.30
+    assert grade > 9
+    assert missing_items == 0
+    assert client.chat.completions.create.call_count == 2
+    prediction = submit._prediction_object(
+        "H2S-001",
+        source,
+        plan,
+        plain_text,
+        "",
+        plain_text_en_grade=grade,
+        plain_text_en_missing_items=missing_items,
+    )
+    assert prediction["plain_text_en_grade"] == grade
+    assert prediction["plain_text_en_missing_items"] == 0
+
+
+def test_good_plain_text_passes_coverage_readability_and_copy_checks() -> None:
+    source = mapping_summary()
+    plan = plan_for(source).model_copy(update={"continue_previous_medications": False})
+    rewrite = "Take 500 mg. Use Metformin twice daily for one week. Review on 01/02/2026."
+    client = MagicMock()
+    client.chat.completions.create.return_value.choices[0].message.content = rewrite
+
+    plain_text, copy_share, grade, missing_items = submit._generate_plain_text_en(
+        source,
+        plan,
+        client,
+    )
+
+    assert plain_text == rewrite
+    assert copy_share <= 0.30
+    assert grade <= 9
+    assert missing_items == 0
+    assert client.chat.completions.create.call_count == 1
 
 
 def test_prediction_mapping_includes_organiser_fields_and_readability() -> None:
