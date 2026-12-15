@@ -218,12 +218,16 @@ def test_medication_without_source_dose_is_not_given_a_dose() -> None:
     assert scan.medications[0].dose is None
 
 
-def _validate_medication_with_model_dose(source: str, dose: str | None) -> _MedicationExtraction:
+def _validate_medication_with_model_dose(
+    source: str,
+    dose: str | None,
+    medication_name: str | None = None,
+) -> _MedicationExtraction:
     segment = number_segments(source)[0]
     return _MedicationExtraction.model_validate(
         {
             "source_ids": [segment.id],
-            "name": _parse_medication_name_for_test(source),
+            "name": medication_name or _parse_medication_name_for_test(source),
             "dose": dose,
         },
         context={"segments": {segment.id: segment}, "medication_ids": {segment.id}},
@@ -250,7 +254,7 @@ def test_bare_oral_solid_strength_uses_mg_after_excluding_other_numbers() -> Non
         ("1) T. Ceftum 500 BD PC x 5/7", "500 mg"),
         ("3) T. Pan 40 OD 30 min before breakfast x 5 days", "40 mg"),
         ("Tab. X 2.5 OD", "2.5 mg"),
-        ("Inj. Y 12-0-6 units", "6 units"),
+        ("Inj. Y 12-0-6 units", "12-0-6 units"),
         ("Syp. Z 5 ml", "5 ml"),
     )
 
@@ -315,12 +319,20 @@ def test_reference_strength_resolves_bare_cefuroxime_number() -> None:
     (
         ("1) T. Ceftum 500 BD PC x 5/7", "650 mg"),
         ("T. Pan 40 x 5/7", "5 mg"),
-        ("T. Ceftum and Pan 500 mg", "500 mg"),
     ),
 )
 def test_model_dose_must_not_use_unrelated_numbers(source: str, dose: str) -> None:
     with pytest.raises(ValueError, match="resolved quote does not contain dose"):
         _validate_medication_with_model_dose(source, dose)
+
+
+def test_model_dose_cannot_be_taken_from_another_medicine_in_the_segment() -> None:
+    with pytest.raises(ValueError, match="resolved quote does not contain dose"):
+        _validate_medication_with_model_dose(
+            "T. Ceftum and Pan 500 mg",
+            "500 mg",
+            medication_name="Ceftum",
+        )
 
 
 def test_absent_model_dose_and_bare_strength_stays_empty() -> None:
@@ -341,6 +353,62 @@ def test_form_prefix_preserves_multiword_drug_name_and_q8h() -> None:
     assert parsed.name == "Insulin glargine"
     assert parsed.dose == "10 IU"
     assert parsed.frequency == "every 8 hours"
+
+
+@pytest.mark.parametrize(
+    "schedule",
+    ("14-0-6 IU", "12-0-6 units"),
+)
+def test_insulin_schedule_is_a_complete_dose_and_frequency(schedule: str) -> None:
+    source = (
+        f"Inj. Human Mixtard 30 {schedule} SC 30 min before breakfast and dinner till next review"
+    )
+    parsed = parse_medication_segment(number_segments(source)[0])
+
+    assert parsed is not None
+    assert parsed.name == "Human Mixtard 30"
+    assert parsed.dose == schedule.replace("IU", "units")
+    assert parsed.frequency == "twice a day"
+    assert parsed.duration_text == "till review"
+    assert parsed.duration_days is None
+
+
+@pytest.mark.parametrize(
+    ("source", "expected_dose", "expected_days"),
+    (
+        (
+            "T. Prednisolone 30 mg 1-0-0 x 5 days, then 20 mg 1-0-0 x 5 days, "
+            "then 10 mg 1-0-0 x 5 days",
+            "30 mg then 20 mg then 10 mg",
+            15,
+        ),
+        (
+            "T. Wysolone 40 mg 1-0-0 x 3 days, then 30 mg 1-0-0 x 3 days, "
+            "then 20 mg 1-0-0 x 3 days, then 10 mg 1-0-0 x 3 days",
+            "40 mg then 30 mg then 20 mg then 10 mg",
+            12,
+        ),
+    ),
+)
+def test_taper_dose_and_duration_combine_all_steps(
+    source: str,
+    expected_dose: str,
+    expected_days: int,
+) -> None:
+    parsed = parse_medication_segment(number_segments(source)[0])
+
+    assert parsed is not None
+    assert parsed.dose == expected_dose
+    assert parsed.duration_days == expected_days
+    assert parsed.duration_text == f"{expected_days} days"
+
+
+def test_frequency_schedule_without_unit_is_not_included_in_dose() -> None:
+    parsed = parse_medication_segment(number_segments("T. X 500 mg 1-0-0")[0])
+
+    assert parsed is not None
+    assert parsed.dose == "500 mg"
+    assert parsed.frequency == "once daily"
 
 
 def test_full_dosage_forms_and_punctuated_prefixes_are_removed_from_names() -> None:

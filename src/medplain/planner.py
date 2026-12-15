@@ -768,6 +768,10 @@ def instruction_bearing_segment_ids(segments: list[Segment]) -> set[str]:
 
 
 _MEDICATION_NAME = re.compile(r"^\s*(?:[-*•]|\d+[.)])?\s*([A-Za-z][A-Za-z0-9-]*)")
+_MEDICATION_SCHEDULE_DOSE = re.compile(
+    r"(?P<schedule>\d+-\d+-\d+)\s*(?P<unit>iu|units?)\b",
+    re.IGNORECASE,
+)
 _MEDICATION_DOSE = re.compile(
     r"\b(?P<number>(?:\d{1,3}(?:,\d{3})+|\d+)(?:/\d+)?(?:\.\d+)?)\s*"
     r"(?P<unit>mcg|mg|ml|iu|g|units?|tablets?|tabs?|capsules?|caps?|"
@@ -1000,6 +1004,15 @@ def _parse_medication_dose(
     medication_name: str | None = None,
     drug_reference: Mapping[str, DrugReferenceEntry] | None = None,
 ) -> str | None:
+    taper_dose = _parse_medication_taper_dose(segment_text)
+    if taper_dose is not None:
+        return taper_dose
+
+    schedule_match = _MEDICATION_SCHEDULE_DOSE.search(segment_text)
+    if schedule_match is not None:
+        schedule = schedule_match.group("schedule")
+        return f"{schedule} units"
+
     match = _medication_dose_match(segment_text)
     if match is not None:
         return normalize_medication_dose(match.group(0))
@@ -1019,6 +1032,21 @@ def _parse_medication_dose(
     if reference_has_strength or _ORAL_SOLID_FORM.match(segment_text) is None:
         return None
     return f"{number} mg"
+
+
+def _parse_medication_taper_dose(segment_text: str) -> str | None:
+    steps = re.split(r"\bthen\b", segment_text, flags=re.IGNORECASE)
+    if len(steps) < 2:
+        return None
+    doses = []
+    for step in steps:
+        match = _MEDICATION_DOSE.search(step)
+        if match is None or _bracket_stack(step[: match.start()]) != []:
+            return None
+        doses.append(normalize_medication_dose(match.group(0)))
+    if any(dose is None for dose in doses):
+        return None
+    return " then ".join(dose for dose in doses if dose is not None)
 
 
 def normalize_medication_dose(value: str | None) -> str | None:
@@ -1112,6 +1140,11 @@ def _has_balanced_brackets(text: str) -> bool:
 
 
 def _medication_dose_match(segment_text: str) -> re.Match[str] | None:
+    schedule_match = _MEDICATION_SCHEDULE_DOSE.search(segment_text)
+    if schedule_match is not None:
+        prefix = re.sub(r"^\s*\d+[.)]\s*", "", segment_text[: schedule_match.start()])
+        if _bracket_stack(prefix) == []:
+            return schedule_match
     for match in _MEDICATION_DOSE.finditer(segment_text):
         prefix = re.sub(r"^\s*\d+[.)]\s*", "", segment_text[: match.start()])
         if _bracket_stack(prefix) == []:
@@ -1120,6 +1153,16 @@ def _medication_dose_match(segment_text: str) -> re.Match[str] | None:
 
 
 def _parse_medication_duration(segment_text: str) -> tuple[str | None, int | None]:
+    steps = re.split(r"\bthen\b", segment_text, flags=re.IGNORECASE)
+    if len(steps) > 1:
+        durations = [_parse_single_medication_duration(step) for step in steps]
+        if all(days is not None for _, days in durations):
+            total_days = sum(days for _, days in durations if days is not None)
+            return f"{total_days} days", total_days
+    return _parse_single_medication_duration(segment_text)
+
+
+def _parse_single_medication_duration(segment_text: str) -> tuple[str | None, int | None]:
     match = _MEDICATION_DURATION.search(segment_text)
     if match is None:
         return None, None
@@ -1216,6 +1259,17 @@ def _has_dosage_form(text: str) -> bool:
 
 
 def _parse_medication_frequency(segment_text: str) -> str | None:
+    schedule = _MEDICATION_SCHEDULE_DOSE.search(segment_text)
+    if schedule is not None:
+        nonzero_slots = sum(int(value) > 0 for value in schedule.group("schedule").split("-"))
+        if nonzero_slots == 2:
+            return "twice a day"
+        if nonzero_slots == 3:
+            return "three times daily"
+        if nonzero_slots == 1:
+            slots = schedule.group("schedule").split("-")
+            return "at night" if slots[-1] != "0" else "once daily"
+
     for pattern, frequency in _MEDICATION_FREQUENCY_PATTERNS:
         if pattern.search(segment_text):
             base_frequency = frequency
@@ -1598,11 +1652,11 @@ def _split_run_on_medication(segment: Segment) -> list[Segment]:
             segment.start + start + left_trim + len(text),
         )
         parsed = parse_medication_segment(chunk, in_medication_section=True)
-        if parsed is not None and parsed.name is not None and parsed.dose is not None:
+        if parsed is not None and parsed.name is not None:
             parsed_count += 1
         chunks.append(chunk)
 
-    return chunks if parsed_count > 0 else [segment]
+    return chunks if parsed_count > 1 else [segment]
 
 
 def number_segments(source_text: str) -> list[Segment]:
