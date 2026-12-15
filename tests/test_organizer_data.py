@@ -39,7 +39,7 @@ def test_organiser_reads_all_pack_files_from_h2_data_dir(tmp_path, monkeypatch) 
             "common_brands",
             "also_known_as",
             "plain_language_purpose",
-            "known_strengths",
+            "typical_strengths",
         ],
         [
             {
@@ -47,7 +47,7 @@ def test_organiser_reads_all_pack_files_from_h2_data_dir(tmp_path, monkeypatch) 
                 "common_brands": "Brand X;Brand Y",
                 "also_known_as": "Glucophage",
                 "plain_language_purpose": "helps control blood sugar",
-                "known_strengths": "25 mcg; 50 mcg",
+                "typical_strengths": "25 mcg;50 mcg",
             }
         ],
     )

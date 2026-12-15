@@ -87,7 +87,13 @@ def load_drug_reference(*, required: bool = True) -> dict[str, DrugReferenceEntr
             generic_name = (row.get("generic_name") or "").strip()
             strength_values = [
                 (row.get(column) or "").strip()
-                for column in ("known_strengths", "strengths", "common_strengths", "strength")
+                for column in (
+                    "known_strengths",
+                    "typical_strengths",
+                    "strengths",
+                    "common_strengths",
+                    "strength",
+                )
                 if (row.get(column) or "").strip()
             ]
             strengths = tuple(

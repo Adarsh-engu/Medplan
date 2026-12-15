@@ -275,11 +275,11 @@ def test_drug_reference_strength_prevents_mcg_from_becoming_mg() -> None:
             "Levothyroxine",
             ("Levothyroxine", "Thyronorm"),
             None,
-            ("25 mcg", "50 mcg"),
+            ("25 mcg", "50 mcg", "75 mcg", "100 mcg"),
         )
     }
 
-    summary = "DISCHARGE DIAGNOSIS:\nHypothyroidism.\nDISCHARGE MEDICATIONS:\nT. Thyronorm 25 OD"
+    summary = "DISCHARGE DIAGNOSIS:\nHypothyroidism.\nDISCHARGE MEDICATIONS:\nT. Thyronorm 50 OD"
 
     result = extract_care_plan(
         summary,
@@ -288,7 +288,26 @@ def test_drug_reference_strength_prevents_mcg_from_becoming_mg() -> None:
     )
 
     assert isinstance(result, CarePlan)
-    assert result.medications[0].dose == "25 mcg"
+    assert result.medications[0].dose == "50 mcg"
+
+
+def test_reference_strength_resolves_bare_cefuroxime_number() -> None:
+    reference = {
+        "cefuroxime": DrugReferenceEntry(
+            "Cefuroxime",
+            ("Cefuroxime",),
+            None,
+            ("250 mg", "500 mg"),
+        )
+    }
+
+    parsed = parse_medication_segment(
+        number_segments("T. Cefuroxime 500 BD")[0],
+        drug_reference=reference,
+    )
+
+    assert parsed is not None
+    assert parsed.dose == "500 mg"
 
 
 @pytest.mark.parametrize(
