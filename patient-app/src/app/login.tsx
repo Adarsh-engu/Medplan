@@ -11,6 +11,7 @@ export default function LoginScreen() {
     currentUser,
     signIn,
     createdPatients,
+    patientLanguages,
     clearSavedReviews,
     localDataLoaded,
     reviewStorageError,
@@ -59,7 +60,9 @@ export default function LoginScreen() {
                 <Text style={styles.accountName}>{account.name}</Text>
                 <Text style={styles.accountRole}>
                   {account.role === 'patient' ? 'Patient' : 'Clinician'} ·{' '}
-                  {account.language === 'te' ? 'Telugu' : 'English'}
+                  {(patientLanguages[account.dataId] ?? account.language) === 'te'
+                    ? 'Telugu'
+                    : 'English'}
                   {account.age ? ` · age ${account.age}` : ''}
                 </Text>
               </View>

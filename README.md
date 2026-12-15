@@ -129,9 +129,13 @@ python -m pip install -e ".[dev,web]"
 Start the local app with this exact command:
 
 ```powershell
-python -m uvicorn medplain.web:app --reload
+python -m uvicorn medplain.web:app --host 0.0.0.0 --port 8000 --reload
 ```
 
-Open `http://127.0.0.1:8000` in your browser. The form accepts pasted text or
-a `.txt` upload and shows English and Telugu results, coverage, and the final
-verdict. Configure provider credentials and models in `.env`.
+Open `http://localhost:8000` in your browser, or use this computer's LAN IP on
+a phone connected to the same Wi-Fi. The form accepts pasted text or a `.txt`
+upload and shows English and Telugu results, coverage, and the final verdict.
+`POST /api/plan` accepts JSON with `language` (`en` or `te`), `diagnosis`, and
+`discharge_summary`; verified responses include both plans, the timetable, and
+the fridge-sheet PDF data URI. Flagged responses include reasons and omit those
+artifacts. Configure provider credentials and models in `.env`.

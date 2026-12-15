@@ -1,7 +1,8 @@
 import type { PropsWithChildren } from 'react';
-import { ScrollView, StyleSheet, Text, View } from 'react-native';
+import { Pressable, ScrollView, StyleSheet, Text, View } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
 
+import { resolvePatientBundle } from '@/data/plans';
 import { useSession } from '@/state/SessionContext';
 import type { PatientBundle } from '@/types/carePlan';
 
@@ -21,8 +22,21 @@ interface PatientScreenProps extends PropsWithChildren {
 }
 
 export function PatientScreen({ title, subtitle, children }: PatientScreenProps) {
-  const { currentUser, currentPatientId, createdPatients, reviewStorageError } = useSession();
+  const {
+    currentUser,
+    currentPatientId,
+    createdPatients,
+    patientLanguages,
+    setPatientLanguage,
+    reviewStorageError,
+  } = useSession();
   const createdPatient = createdPatients.find((patient) => patient.id === currentPatientId);
+  const selectedLanguage = currentPatientId
+    ? patientLanguages[currentPatientId] ??
+      createdPatient?.language ??
+      resolvePatientBundle(currentPatientId, createdPatients)?.language ??
+      'en'
+    : 'en';
 
   return (
     <SafeAreaView style={styles.safeArea} edges={['top']}>
@@ -35,6 +49,31 @@ export function PatientScreen({ title, subtitle, children }: PatientScreenProps)
           </Text>
           <Text style={styles.title}>{title}</Text>
           {subtitle ? <Text style={styles.subtitle}>{subtitle}</Text> : null}
+          {currentPatientId ? (
+            <View style={styles.languageToggle}>
+              {(['te', 'en'] as const).map((language) => (
+                <Pressable
+                  key={language}
+                  accessibilityRole="button"
+                  accessibilityState={{ selected: selectedLanguage === language }}
+                  onPress={() => setPatientLanguage(currentPatientId, language)}
+                  style={[
+                    styles.languageOption,
+                    selectedLanguage === language && styles.languageSelected,
+                  ]}
+                >
+                  <Text
+                    style={[
+                      styles.languageText,
+                      selectedLanguage === language && styles.languageTextSelected,
+                    ]}
+                  >
+                    {language === 'te' ? 'తెలుగు' : 'English'}
+                  </Text>
+                </Pressable>
+              ))}
+            </View>
+          ) : null}
         </View>
         {reviewStorageError ? <Text style={styles.storageError}>{reviewStorageError}</Text> : null}
         {createdPatient ? (
@@ -157,5 +196,31 @@ const styles = StyleSheet.create({
     color: '#765111',
     fontSize: 13,
     fontWeight: '600',
+  },
+  languageToggle: {
+    flexDirection: 'row',
+    alignSelf: 'flex-start',
+    marginTop: 8,
+    padding: 3,
+    borderRadius: 10,
+    backgroundColor: '#E8ECE9',
+  },
+  languageOption: {
+    minWidth: 76,
+    alignItems: 'center',
+    paddingHorizontal: 10,
+    paddingVertical: 7,
+    borderRadius: 8,
+  },
+  languageSelected: {
+    backgroundColor: '#FFFFFF',
+  },
+  languageText: {
+    color: colors.muted,
+    fontSize: 13,
+  },
+  languageTextSelected: {
+    color: colors.accent,
+    fontWeight: '700',
   },
 });

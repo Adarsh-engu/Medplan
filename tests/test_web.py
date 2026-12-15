@@ -127,6 +127,90 @@ def test_run_passes_the_translate_choice(monkeypatch):
     assert seen["translate"] is False
 
 
+def test_plan_api_returns_bilingual_artifacts_and_timetable(monkeypatch):
+    result = _result()
+    result.english_plan = "Take Metformin 500 mg twice daily with food."
+    result.telugu_plan = "Metformin 500 mg రోజుకు రెండుసార్లు తీసుకోండి."
+    result.timetable = [
+        {
+            "medicine": "Metformin",
+            "dose": "500 mg",
+            "frequency": "twice daily",
+            "duration": "",
+            "slots": {
+                "morning": "500 mg",
+                "afternoon": "",
+                "night": "500 mg",
+                "asNeeded": "",
+            },
+        }
+    ]
+    result.fridge_sheet_data_uri = "data:application/pdf;base64,JVBERi0xLjQ="
+    seen = {}
+
+    def run_pipeline(source_text: str, translate: bool) -> RunResult:
+        seen["source_text"] = source_text
+        seen["translate"] = translate
+        return result
+
+    monkeypatch.setattr(web, "run_pipeline", run_pipeline)
+    response = TestClient(app).post(
+        "/api/plan",
+        headers={"Origin": "http://192.168.1.25:8081"},
+        json={
+            "language": "te",
+            "diagnosis": "Type 2 diabetes",
+            "discharge_summary": "Synthetic summary for a small test.",
+        },
+    )
+
+    assert response.status_code == 200
+    assert response.headers["access-control-allow-origin"] == "*"
+    assert seen == {
+        "source_text": "Synthetic summary for a small test.",
+        "translate": True,
+    }
+    assert response.json() == {
+        "language": "te",
+        "diagnosis": "Type 2 diabetes",
+        "faithfulness_status": "verified",
+        "english_plan": "Take Metformin 500 mg twice daily with food.",
+        "telugu_plan": "Metformin 500 mg రోజుకు రెండుసార్లు తీసుకోండి.",
+        "timetable": result.timetable,
+        "fridge_sheet": "data:application/pdf;base64,JVBERi0xLjQ=",
+    }
+
+
+def test_flagged_plan_api_returns_reasons_without_artifacts(monkeypatch):
+    result = _result(verified=False)
+    result.review_flags = ["Unverified content: unexpected 750 mg"]
+    result.english_plan = "Do not return this English plan."
+    result.telugu_plan = "Do not return this Telugu plan."
+    result.timetable = [{"medicine": "Metformin"}]
+    result.fridge_sheet_data_uri = "data:application/pdf;base64,secret"
+    monkeypatch.setattr(web, "run_pipeline", lambda source_text, translate: result)
+
+    response = TestClient(app).post(
+        "/api/plan",
+        json={
+            "language": "en",
+            "diagnosis": "Type 2 diabetes",
+            "discharge_summary": "Synthetic summary for a flagged test.",
+        },
+    )
+
+    assert response.status_code == 200
+    data = response.json()
+    assert data["faithfulness_status"] == "flagged"
+    assert data["flag_reasons"] == ["Unverified content: unexpected 750 mg"]
+    assert not {
+        "english_plan",
+        "telugu_plan",
+        "timetable",
+        "fridge_sheet",
+    }.intersection(data)
+
+
 def test_flagged_web_plan_shows_reasons_and_disables_download(monkeypatch):
     result = _result(verified=False)
     result.review_required = True

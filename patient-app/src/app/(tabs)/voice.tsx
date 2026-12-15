@@ -10,12 +10,17 @@ import {
   SectionTitle,
   textStyles,
 } from '@/components/PatientScreen';
-import { useCurrentPatientBundle } from '@/hooks/useCurrentPatientBundle';
+import {
+  useCurrentPatientBundle,
+  useCurrentPatientLanguage,
+} from '@/hooks/useCurrentPatientBundle';
 import { useSession } from '@/state/SessionContext';
+import { planTextInLanguage } from '@/hooks/planLanguage';
 
 export default function VoiceScreen() {
   const { currentUser, reviews } = useSession();
   const bundle = useCurrentPatientBundle();
+  const selectedLanguage = useCurrentPatientLanguage();
   const [speaking, setSpeaking] = useState(false);
 
   useEffect(() => () => {
@@ -32,11 +37,16 @@ export default function VoiceScreen() {
     );
   }
   const review = reviews[bundle.id];
+  const localizedPlan = planTextInLanguage(bundle, selectedLanguage);
 
   const speak = () => {
     setSpeaking(true);
-    Speech.speak(bundle.patientText, {
-      language: bundle.language === 'te' ? 'te-IN' : 'en-US',
+    if (!localizedPlan) {
+      setSpeaking(false);
+      return;
+    }
+    Speech.speak(localizedPlan, {
+      language: selectedLanguage === 'te' ? 'te-IN' : 'en-US',
       onDone: () => setSpeaking(false),
       onStopped: () => setSpeaking(false),
       onError: () => setSpeaking(false),
@@ -53,26 +63,38 @@ export default function VoiceScreen() {
 
   return (
     <PatientScreen
-      title={bundle.language === 'te' ? 'వినండి' : 'Listen'}
-      subtitle={bundle.language === 'te' ? 'మీ ప్రణాళికను శబ్దంగా వినండి' : 'Listen to your care plan'}
+      title={selectedLanguage === 'te' ? 'వినండి' : 'Listen'}
+      subtitle={
+        selectedLanguage === 'te'
+          ? 'మీ ప్రణాళికను శబ్దంగా వినండి'
+          : 'Listen to your care plan'
+      }
     >
       <Card>
-        <SectionTitle>{bundle.language === 'te' ? 'మీ ప్రణాళిక' : 'Your plan'}</SectionTitle>
-        <Text style={textStyles.body}>{bundle.patientText}</Text>
+        <SectionTitle>{selectedLanguage === 'te' ? 'మీ ప్రణాళిక' : 'Your plan'}</SectionTitle>
+        {localizedPlan ? (
+          <Text style={textStyles.body}>{localizedPlan}</Text>
+        ) : (
+          <Text style={textStyles.body}>
+            ఈ బండిల్‌లో తెలుగు ప్రణాళిక లేదు. Englishలో చూపించడానికి English ఎంచుకోండి.
+          </Text>
+        )}
       </Card>
-      <Pressable
-        accessibilityRole="button"
-        onPress={speaking ? stop : speak}
-        style={styles.button}
-      >
-        <Text style={styles.buttonText}>
-          {speaking
-            ? bundle.language === 'te' ? 'ఆపండి' : 'Stop'
-            : bundle.language === 'te' ? 'చదివి వినిపించండి' : 'Read aloud'}
-        </Text>
-      </Pressable>
+      {localizedPlan ? (
+        <Pressable
+          accessibilityRole="button"
+          onPress={speaking ? stop : speak}
+          style={styles.button}
+        >
+          <Text style={styles.buttonText}>
+            {speaking
+              ? selectedLanguage === 'te' ? 'ఆపండి' : 'Stop'
+              : selectedLanguage === 'te' ? 'చదివి వినిపించండి' : 'Read aloud'}
+          </Text>
+        </Pressable>
+      ) : null}
       <Text style={textStyles.muted}>
-        {bundle.language === 'te'
+        {selectedLanguage === 'te'
           ? 'మీ పరికరంలోని స్వర సదుపాయం ఉపయోగించబడుతుంది.'
           : 'Uses the voice available on your device.'}
       </Text>

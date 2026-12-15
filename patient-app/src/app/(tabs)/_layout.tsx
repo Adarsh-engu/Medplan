@@ -2,10 +2,12 @@ import { Redirect, Tabs, router } from 'expo-router';
 import { Pressable, StyleSheet, Text } from 'react-native';
 
 import { colors } from '@/components/PatientScreen';
+import { useCurrentPatientLanguage } from '@/hooks/useCurrentPatientBundle';
 import { useSession } from '@/state/SessionContext';
 
 export default function TabLayout() {
   const { currentUser, signOut } = useSession();
+  const language = useCurrentPatientLanguage();
   if (!currentUser) {
     return <Redirect href="/login" />;
   }
@@ -30,10 +32,34 @@ export default function TabLayout() {
         ),
       }}
     >
-      <Tabs.Screen name="plan" options={{ title: 'Plan', tabBarLabel: 'Plan' }} />
-      <Tabs.Screen name="timetable" options={{ title: 'Timetable', tabBarLabel: 'Timetable' }} />
-      <Tabs.Screen name="fridge-sheet" options={{ title: 'Fridge sheet', tabBarLabel: 'Fridge' }} />
-      <Tabs.Screen name="voice" options={{ title: 'Voice', tabBarLabel: 'Voice' }} />
+      <Tabs.Screen
+        name="plan"
+        options={{
+          title: language === 'te' ? 'ప్రణాళిక' : 'Plan',
+          tabBarLabel: language === 'te' ? 'ప్రణాళిక' : 'Plan',
+        }}
+      />
+      <Tabs.Screen
+        name="timetable"
+        options={{
+          title: language === 'te' ? 'మందుల సమయాలు' : 'Timetable',
+          tabBarLabel: language === 'te' ? 'సమయాలు' : 'Timetable',
+        }}
+      />
+      <Tabs.Screen
+        name="fridge-sheet"
+        options={{
+          title: language === 'te' ? 'ఫ్రిజ్ షీట్' : 'Fridge sheet',
+          tabBarLabel: language === 'te' ? 'ఫ్రిజ్' : 'Fridge',
+        }}
+      />
+      <Tabs.Screen
+        name="voice"
+        options={{
+          title: language === 'te' ? 'వాయిస్' : 'Voice',
+          tabBarLabel: language === 'te' ? 'వాయిస్' : 'Voice',
+        }}
+      />
     </Tabs>
   );
 }

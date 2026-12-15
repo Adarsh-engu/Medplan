@@ -3,7 +3,7 @@
 Paste or upload a discharge summary, then read the English and Telugu care plan
 side by side with the faithfulness verdict. Start it with:
 
-    python -m uvicorn medplain.web:app --port 8000
+    python -m uvicorn medplain.web:app --host 0.0.0.0 --port 8000
 
 The steps mirror `src/medplain/cli.py` (extract, translate, render, check), so
 the page and the command line cannot drift apart.
@@ -17,19 +17,21 @@ import re
 import secrets
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Sequence
+from typing import Any, Literal, Sequence
 
 from dotenv import load_dotenv
 from fastapi import FastAPI
+from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import HTMLResponse
 from fastapi.templating import Jinja2Templates
+from pydantic import BaseModel, ConfigDict, Field, field_validator
 from starlette.concurrency import run_in_threadpool
 from starlette.datastructures import UploadFile
 from starlette.requests import Request
 
 from medplain import review
 from medplain.check import FaithfulnessReport, check_faithfulness
-from medplain.fridge_sheet import build_fridge_sheet_pdf, summary_id_from_text
+from medplain.fridge_sheet import build_fridge_sheet_pdf, build_timetable, summary_id_from_text
 from medplain.model import create_model_client
 from medplain.planner import NeedsReview, extract_care_plan
 from medplain.render_english import render_english
@@ -43,6 +45,57 @@ TEMPLATE_DIR = Path(__file__).resolve().parent / "templates"
 
 templates = Jinja2Templates(directory=str(TEMPLATE_DIR))
 app = FastAPI(title="medplain")
+app.add_middleware(
+    CORSMiddleware,
+    allow_origins=["*"],
+    allow_methods=["*"],
+    allow_headers=["*"],
+)
+
+
+class PlanRequest(BaseModel):
+    """Input for generating a patient-facing care plan."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    language: Literal["en", "te"]
+    diagnosis: str = Field(min_length=1, max_length=500)
+    discharge_summary: str = Field(min_length=1, max_length=MAX_UPLOAD_BYTES)
+
+    @field_validator("diagnosis", "discharge_summary")
+    @classmethod
+    def reject_blank_text(cls, value: str) -> str:
+        if not value.strip():
+            raise ValueError("must not be blank")
+        return value
+
+
+class TimetableSlots(BaseModel):
+    morning: str
+    afternoon: str
+    night: str
+    as_needed: str = Field(alias="asNeeded", serialization_alias="asNeeded")
+
+
+class TimetableEntry(BaseModel):
+    medicine: str
+    dose: str
+    frequency: str
+    duration: str
+    slots: TimetableSlots | None
+
+
+class PlanResponse(BaseModel):
+    """JSON response; artifacts are omitted unless the faithfulness check passes."""
+
+    language: Literal["en", "te"]
+    diagnosis: str
+    faithfulness_status: Literal["verified", "flagged"]
+    english_plan: str | None = None
+    telugu_plan: str | None = None
+    timetable: list[TimetableEntry] | None = None
+    fridge_sheet: str | None = None
+    flag_reasons: list[str] | None = None
 
 
 @dataclass
@@ -80,6 +133,9 @@ class RunResult:
     review_token: str = ""
     reviewer: str = ""
     review_timestamp: str = ""
+    english_plan: str = ""
+    telugu_plan: str = ""
+    timetable: list[dict[str, Any]] = field(default_factory=list)
 
 
 @dataclass
@@ -261,6 +317,9 @@ def run_pipeline(source_text: str, translate: bool = True) -> RunResult:
         review_flags=flags,
         reviewer=review_record.reviewer if review_record is not None else "",
         review_timestamp=review_record.timestamp if review_record is not None else "",
+        english_plan=english_text,
+        telugu_plan=telugu_text,
+        timetable=build_timetable(result),
     )
     if review_required:
         token = secrets.token_urlsafe(24)
@@ -303,8 +362,33 @@ def index(request: Request) -> HTMLResponse:
     return _page(request, _context())
 
 
+@app.post(
+    "/api/plan",
+    response_model=PlanResponse,
+    response_model_exclude_none=True,
+)
+async def api_plan(payload: PlanRequest) -> PlanResponse:
+    result = await run_in_threadpool(run_pipeline, payload.discharge_summary, True)
+    if not result.verified:
+        return PlanResponse(
+            language=payload.language,
+            diagnosis=payload.diagnosis,
+            faithfulness_status="flagged",
+            flag_reasons=result.review_flags or result.reasons or ["Plan could not be verified."],
+        )
+    return PlanResponse(
+        language=payload.language,
+        diagnosis=payload.diagnosis,
+        faithfulness_status="verified",
+        english_plan=result.english_plan,
+        telugu_plan=result.telugu_plan,
+        timetable=result.timetable,
+        fridge_sheet=result.fridge_sheet_data_uri,
+    )
+
+
 @app.post("/run", response_class=HTMLResponse)
-async def run(request: Request) -> HTMLResponse:
+async def run_form(request: Request) -> HTMLResponse:
     form = await request.form()
     summary = form.get("summary")
     text = summary.strip() if isinstance(summary, str) else ""
@@ -398,3 +482,10 @@ async def submit_review(request: Request) -> HTMLResponse:
             translate=True,
         ),
     )
+
+
+def run() -> None:
+    """Start the HTTP server on all interfaces for same-network clients."""
+    import uvicorn
+
+    uvicorn.run("medplain.web:app", host="0.0.0.0", port=8000)

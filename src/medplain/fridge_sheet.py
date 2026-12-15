@@ -208,6 +208,38 @@ def medicine_time_cells(medication: Medication) -> tuple[str, str, str, str] | N
     return cells[0], cells[1], cells[2], cells[3]
 
 
+def build_timetable(plan: CarePlan) -> list[dict[str, Any]]:
+    """Return the medicine schedule in the same shape used by patient clients."""
+    entries = []
+    for medication in plan.medications:
+        cells = medicine_time_cells(medication)
+        slots = (
+            {
+                "morning": cells[0],
+                "afternoon": cells[1],
+                "night": cells[2],
+                "asNeeded": cells[3],
+            }
+            if cells is not None
+            else None
+        )
+        duration = medication.duration_text or (
+            f"{medication.duration_days} days"
+            if medication.duration_days is not None
+            else ""
+        )
+        entries.append(
+            {
+                "medicine": medication.name,
+                "dose": medication.dose or "",
+                "frequency": medication.frequency or "",
+                "duration": duration,
+                "slots": slots,
+            }
+        )
+    return entries
+
+
 def _time_phrase_te(frequency: str | None) -> str:
     columns = _frequency_columns(frequency)
     if columns == (0,):

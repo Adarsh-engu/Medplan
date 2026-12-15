@@ -72,6 +72,8 @@ export interface PatientBundle {
   woundCare: QuotedText[];
   continuePreviousMedications: boolean;
   patientText: string;
+  patientTextEn?: string;
+  patientTextTe?: string;
   timetable: TimetableEntry[];
   fridgeSheet: FridgeSheetData;
   sourceText: string;

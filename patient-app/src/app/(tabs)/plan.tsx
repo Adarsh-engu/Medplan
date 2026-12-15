@@ -11,13 +11,18 @@ import {
   textStyles,
 } from '@/components/PatientScreen';
 import { useSession } from '@/state/SessionContext';
-import { useCurrentPatientBundle } from '@/hooks/useCurrentPatientBundle';
+import {
+  useCurrentPatientBundle,
+  useCurrentPatientLanguage,
+} from '@/hooks/useCurrentPatientBundle';
+import { planTextInLanguage } from '@/hooks/planLanguage';
 
 export default function PlanScreen() {
   const { currentUser, reviews, reviewPlan } = useSession();
   const [reviewer, setReviewer] = useState('');
   const [note, setNote] = useState('');
   const bundle = useCurrentPatientBundle();
+  const selectedLanguage = useCurrentPatientLanguage();
   if (!bundle) {
     return (
       <PatientScreen title="Plan">
@@ -28,6 +33,7 @@ export default function PlanScreen() {
     );
   }
   const review = reviews[bundle.id];
+  const localizedPlan = planTextInLanguage(bundle, selectedLanguage);
 
   if (!bundle.review.verified && !review && currentUser?.role === 'patient') {
     return <ReviewPending bundle={bundle} />;
@@ -35,8 +41,12 @@ export default function PlanScreen() {
 
   return (
     <PatientScreen
-      title="Your plan"
-      subtitle={bundle.language === 'te' ? 'డిశ్చార్జ్ తర్వాత మీ సంరక్షణ ప్రణాళిక' : 'Your discharge care plan'}
+      title={selectedLanguage === 'te' ? 'మీ ప్రణాళిక' : 'Your plan'}
+      subtitle={
+        selectedLanguage === 'te'
+          ? 'డిశ్చార్జ్ తర్వాత మీ సంరక్షణ ప్రణాళిక'
+          : 'Your discharge care plan'
+      }
     >
       {currentUser?.role === 'clinician' ? (
         <Pressable
@@ -105,13 +115,25 @@ export default function PlanScreen() {
         </Card>
       ) : null}
 
+      {selectedLanguage === 'te' ? (
+        <Card>
+          {localizedPlan ? (
+            <Text style={textStyles.body}>{localizedPlan}</Text>
+          ) : (
+            <Text style={textStyles.body}>
+              ఈ బండిల్‌లో తెలుగు ప్రణాళిక లేదు. Englishలో చూపించడానికి English ఎంచుకోండి.
+            </Text>
+          )}
+        </Card>
+      ) : (
+        <>
       <Card>
-        <Text style={styles.label}>{bundle.language === 'te' ? 'నిర్ధారణ' : 'Diagnosis'}</Text>
+        <Text style={styles.label}>Diagnosis</Text>
         <Text style={textStyles.body}>{bundle.diagnosisSummary.text}</Text>
       </Card>
 
       <Card>
-        <SectionTitle>{bundle.language === 'te' ? 'మీ మందులు' : 'Your medicines'}</SectionTitle>
+        <SectionTitle>Your medicines</SectionTitle>
         {bundle.medications.map((medicine) => (
           <View key={`${medicine.name}-${medicine.source_quote}`} style={styles.item}>
             <Text style={textStyles.medicineName}>{medicine.name}</Text>
@@ -124,7 +146,7 @@ export default function PlanScreen() {
               </Text>
             ) : null}
             {medicine.with_food === true ? (
-              <Text style={textStyles.muted}>{bundle.language === 'te' ? 'ఆహారంతో తీసుకోండి' : 'Take with food'}</Text>
+              <Text style={textStyles.muted}>Take with food</Text>
             ) : null}
           </View>
         ))}
@@ -132,7 +154,7 @@ export default function PlanScreen() {
 
       {bundle.stopMedicines.length > 0 ? (
         <Card>
-          <SectionTitle>{bundle.language === 'te' ? 'ఆపాల్సిన మందులు' : 'Medicines to stop'}</SectionTitle>
+          <SectionTitle>Medicines to stop</SectionTitle>
           {bundle.stopMedicines.map((item) => (
             <Text key={item.source_quote} style={textStyles.body}>
               {item.text}
@@ -143,18 +165,16 @@ export default function PlanScreen() {
 
       {bundle.continuePreviousMedications ? (
         <Card>
-          <SectionTitle>{bundle.language === 'te' ? 'మునుపటి మందులు' : 'Previous medicines'}</SectionTitle>
+          <SectionTitle>Previous medicines</SectionTitle>
           <Text style={textStyles.body}>
-            {bundle.language === 'te'
-              ? 'ఇప్పటికే వాడుతున్న మందులను మునుపటిలాగే కొనసాగించండి.'
-              : 'Continue the medicines you were already taking as before.'}
+            Continue the medicines you were already taking as before.
           </Text>
         </Card>
       ) : null}
 
       {bundle.warnings.length > 0 ? (
         <Card>
-          <SectionTitle>{bundle.language === 'te' ? 'జాగ్రత్తలు' : 'When to get help'}</SectionTitle>
+          <SectionTitle>When to get help</SectionTitle>
           {bundle.warnings.map((warning) => (
             <Text key={warning.source_quote} style={textStyles.body}>
               {warning.text}
@@ -165,7 +185,7 @@ export default function PlanScreen() {
 
       {bundle.followUps.length > 0 ? (
         <Card>
-          <SectionTitle>{bundle.language === 'te' ? 'తదుపరి సందర్శన' : 'Follow-up'}</SectionTitle>
+          <SectionTitle>Follow-up</SectionTitle>
           {bundle.followUps.map((followUp) => (
             <Text key={followUp.source_quote} style={textStyles.body}>
               {[followUp.when, followUp.instruction].filter(Boolean).join(' · ')}
@@ -176,7 +196,7 @@ export default function PlanScreen() {
 
       {bundle.woundCare.length > 0 ? (
         <Card>
-          <SectionTitle>{bundle.language === 'te' ? 'గాయం సంరక్షణ' : 'Wound care'}</SectionTitle>
+          <SectionTitle>Wound care</SectionTitle>
           {bundle.woundCare.map((item) => (
             <Text key={item.source_quote} style={textStyles.body}>
               {item.text}
@@ -187,7 +207,7 @@ export default function PlanScreen() {
 
       {bundle.instructions.length > 0 || bundle.lifestyleAdvice.length > 0 || bundle.diet.length > 0 ? (
         <Card>
-          <SectionTitle>{bundle.language === 'te' ? 'రోజువారీ సూచనలు' : 'Daily instructions'}</SectionTitle>
+          <SectionTitle>Daily instructions</SectionTitle>
           {[...bundle.instructions, ...bundle.diet, ...bundle.lifestyleAdvice].map((item) => (
             <Text key={item.source_quote} style={textStyles.body}>
               {item.text}
@@ -195,6 +215,8 @@ export default function PlanScreen() {
           ))}
         </Card>
       ) : null}
+        </>
+      )}
     </PatientScreen>
   );
 }
