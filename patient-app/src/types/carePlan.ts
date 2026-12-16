@@ -46,12 +46,6 @@ export interface FridgeSheetData {
   continuePreviousMedications: boolean;
 }
 
-export interface LocalReviewRecord {
-  reviewer: string;
-  timestamp: string;
-  note: string;
-}
-
 export interface PatientBundle {
   id: PatientDataId;
   language: PatientLanguage;

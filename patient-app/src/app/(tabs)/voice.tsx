@@ -6,7 +6,7 @@ import {
   Card,
   colors,
   PatientScreen,
-  ReviewPending,
+  PlanHeld,
   SectionTitle,
   textStyles,
 } from '@/components/PatientScreen';
@@ -14,12 +14,11 @@ import {
   useCurrentPatientBundle,
   useCurrentPatientLanguage,
 } from '@/hooks/useCurrentPatientBundle';
-import { useSession } from '@/state/SessionContext';
 import { planTextInLanguage } from '@/hooks/planLanguage';
+import { cleanSpeechParagraphs } from '@/speechText';
 import { fonts } from '@/theme';
 
 export default function VoiceScreen() {
-  const { currentUser, reviews } = useSession();
   const bundle = useCurrentPatientBundle();
   const selectedLanguage = useCurrentPatientLanguage();
   const [speaking, setSpeaking] = useState(false);
@@ -37,29 +36,33 @@ export default function VoiceScreen() {
       </PatientScreen>
     );
   }
-  const review = reviews[bundle.id];
   const localizedPlan = planTextInLanguage(bundle, selectedLanguage);
+  const paragraphs = cleanSpeechParagraphs(localizedPlan ?? '');
 
   const speak = () => {
+    if (!paragraphs.length) return;
     setSpeaking(true);
-    if (!localizedPlan) {
-      setSpeaking(false);
-      return;
-    }
-    Speech.speak(localizedPlan, {
-      language: selectedLanguage === 'te' ? 'te-IN' : 'en-US',
-      onDone: () => setSpeaking(false),
-      onStopped: () => setSpeaking(false),
-      onError: () => setSpeaking(false),
-    });
+    const speakParagraph = (index: number) => {
+      if (index >= paragraphs.length) {
+        setSpeaking(false);
+        return;
+      }
+      Speech.speak(paragraphs[index], {
+        language: selectedLanguage === 'te' ? 'te-IN' : 'en-US',
+        onDone: () => speakParagraph(index + 1),
+        onStopped: () => setSpeaking(false),
+        onError: () => setSpeaking(false),
+      });
+    };
+    speakParagraph(0);
   };
 
   const stop = () => {
     void Speech.stop().then(() => setSpeaking(false));
   };
 
-  if (!bundle.review.verified && !review && currentUser?.role === 'patient') {
-    return <ReviewPending bundle={bundle} />;
+  if (!bundle.review.verified) {
+    return <PlanHeld bundle={bundle} />;
   }
 
   return (
@@ -73,7 +76,7 @@ export default function VoiceScreen() {
     >
       <Card>
         <SectionTitle>{selectedLanguage === 'te' ? 'మీ ప్రణాళిక' : 'Your plan'}</SectionTitle>
-        {localizedPlan ? (
+        {paragraphs.length ? (
           <Text style={textStyles.body}>{localizedPlan}</Text>
         ) : (
           <Text style={textStyles.body}>
@@ -81,7 +84,7 @@ export default function VoiceScreen() {
           </Text>
         )}
       </Card>
-      {localizedPlan ? (
+      {paragraphs.length ? (
         <Pressable
           accessibilityRole="button"
           onPress={speaking ? stop : speak}

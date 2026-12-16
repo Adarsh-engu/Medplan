@@ -1,12 +1,10 @@
 import { File, Paths } from 'expo-file-system';
 import { useState } from 'react';
-import { Card, PatientScreen, ReviewPending, SectionTitle, textStyles } from '@/components/PatientScreen';
+import { Card, PatientScreen, PlanHeld, SectionTitle, textStyles } from '@/components/PatientScreen';
 import { useCurrentPatientBundle } from '@/hooks/useCurrentPatientBundle';
-import { useSession } from '@/state/SessionContext';
 import { Platform, Pressable, Text, View } from 'react-native';
 
 export default function FridgeSheetScreen() {
-  const { currentUser, reviews } = useSession();
   const bundle = useCurrentPatientBundle();
   const [pdfError, setPdfError] = useState('');
   if (!bundle) {
@@ -18,8 +16,8 @@ export default function FridgeSheetScreen() {
       </PatientScreen>
     );
   }
-  if (!bundle.review.verified && !reviews[bundle.id] && currentUser?.role === 'patient') {
-    return <ReviewPending bundle={bundle} />;
+  if (!bundle.review.verified) {
+    return <PlanHeld bundle={bundle} />;
   }
   const generatedPdf = bundle.fridgePdf?.startsWith('data:application/pdf;base64,')
     ? bundle.fridgePdf.split(',')[1] : undefined;

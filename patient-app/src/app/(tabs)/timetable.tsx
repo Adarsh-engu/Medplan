@@ -1,8 +1,7 @@
 import { Platform, StyleSheet, Text, View } from 'react-native';
 
-import { Card, PatientScreen, ReviewPending, SectionTitle, colors, textStyles } from '@/components/PatientScreen';
+import { Card, PatientScreen, PlanHeld, colors, textStyles } from '@/components/PatientScreen';
 import { useCurrentPatientBundle } from '@/hooks/useCurrentPatientBundle';
-import { useSession } from '@/state/SessionContext';
 import { fonts, label, sizes, space } from '@/theme';
 
 const columns = [
@@ -13,7 +12,6 @@ const columns = [
 ] as const;
 
 export default function TimetableScreen() {
-  const { currentUser, reviews } = useSession();
   const bundle = useCurrentPatientBundle();
   if (!bundle) {
     return (
@@ -24,8 +22,8 @@ export default function TimetableScreen() {
       </PatientScreen>
     );
   }
-  if (!bundle.review.verified && !reviews[bundle.id] && currentUser?.role === 'patient') {
-    return <ReviewPending bundle={bundle} />;
+  if (!bundle.review.verified) {
+    return <PlanHeld bundle={bundle} />;
   }
 
   return (

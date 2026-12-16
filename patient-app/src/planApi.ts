@@ -34,7 +34,9 @@ export function isPlanGeneration(value: unknown): value is PlanGeneration {
     && typeof value.pdf === 'string' && /^data:application\/pdf;base64,JVBER[A-Za-z0-9+/=]+$/.test(value.pdf);
 }
 
-export async function requestPlan(input: NewPatientInput): Promise<PlanGeneration> {
+export async function requestPlan(
+  input: Pick<NewPatientInput, 'language' | 'diagnosis' | 'dischargeSummary'>,
+): Promise<PlanGeneration> {
   const base = process.env.EXPO_PUBLIC_MEDPLAIN_API_URL?.trim().replace(/\/+$/, '');
   if (!base || !/^https?:\/\/[^/?#]+$/.test(base)) {
     return { status: 'failed', message: 'Set EXPO_PUBLIC_MEDPLAIN_API_URL to the demo server address.' };

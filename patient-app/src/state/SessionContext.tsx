@@ -18,9 +18,8 @@ import type {
   PatientLanguage,
 } from '@/demoAccounts';
 import { isPlanGeneration, requestPlan } from '@/planApi';
-import type { LocalReviewRecord } from '@/types/carePlan';
+import type { PlanGeneration } from '@/planApi';
 
-const REVIEW_KEY_PREFIX = '@patient-app/review:';
 const LANGUAGE_KEY_PREFIX = '@patient-app/language:';
 const PATIENTS_STORAGE_KEY = '@patient-app/patients';
 
@@ -29,37 +28,21 @@ interface SessionValue {
   currentPatientId: PatientDataId | null;
   createdPatients: CreatedPatientProfile[];
   generatingPatients: Partial<Record<PatientDataId, boolean>>;
-  generatePatient: (patient: CreatedPatientProfile) => Promise<void>;
+  serverPlans: Partial<Record<PatientDataId, PlanGeneration>>;
+  requestPatientPlan: (
+    id: PatientDataId,
+    input: Pick<NewPatientInput, 'language' | 'diagnosis' | 'dischargeSummary'>,
+  ) => Promise<PlanGeneration>;
   signIn: (user: DemoAccount) => void;
   signOut: () => void;
-  reviews: Partial<Record<PatientDataId, LocalReviewRecord>>;
   patientLanguages: Partial<Record<PatientDataId, PatientLanguage>>;
-  reviewPlan: (id: PatientDataId, record: LocalReviewRecord) => void;
   setPatientLanguage: (id: PatientDataId, language: PatientLanguage) => void;
-  clearSavedReviews: () => void;
   createPatient: (input: NewPatientInput) => Promise<CreatedPatientProfile>;
   localDataLoaded: boolean;
-  reviewStorageError: string | null;
+  storageError: string | null;
 }
 
 const SessionContext = createContext<SessionValue | null>(null);
-
-function isLocalReviewRecord(value: unknown): value is LocalReviewRecord {
-  if (!value || typeof value !== 'object') {
-    return false;
-  }
-  const reviewer = Reflect.get(value, 'reviewer');
-  const timestamp = Reflect.get(value, 'timestamp');
-  const note = Reflect.get(value, 'note');
-  return (
-    typeof reviewer === 'string' &&
-    reviewer.trim().length > 0 &&
-    typeof timestamp === 'string' &&
-    timestamp.trim().length > 0 &&
-    typeof note === 'string' &&
-    note.trim().length > 0
-  );
-}
 
 function isPatientDataId(value: string): value is PatientDataId {
   return (
@@ -132,13 +115,16 @@ export function SessionProvider({ children }: PropsWithChildren) {
   const [generatingPatients, setGeneratingPatients] = useState<
     Partial<Record<PatientDataId, boolean>>
   >({});
-  const [reviews, setReviews] = useState<Partial<Record<PatientDataId, LocalReviewRecord>>>({});
+  const [serverPlans, setServerPlans] = useState<
+    Partial<Record<PatientDataId, PlanGeneration>>
+  >({});
   const [patientLanguages, setPatientLanguages] = useState<
     Partial<Record<PatientDataId, PatientLanguage>>
   >({});
   const [localDataLoaded, setLocalDataLoaded] = useState(false);
-  const [reviewStorageError, setReviewStorageError] = useState<string | null>(null);
+  const [storageError, setStorageError] = useState<string | null>(null);
   const storageQueue = useRef<Promise<void>>(Promise.resolve());
+  const planRequests = useRef(new Map<PatientDataId, Promise<PlanGeneration>>());
 
   useEffect(() => {
     let active = true;
@@ -146,7 +132,6 @@ export function SessionProvider({ children }: PropsWithChildren) {
     const loadLocalData = async () => {
       const errors: string[] = [];
       let loadedPatients: CreatedPatientProfile[] = [];
-      const loadedReviews: Partial<Record<PatientDataId, LocalReviewRecord>> = {};
       const loadedLanguages: Partial<Record<PatientDataId, PatientLanguage>> = {};
 
       try {
@@ -160,31 +145,10 @@ export function SessionProvider({ children }: PropsWithChildren) {
 
       try {
         const allKeys = await AsyncStorage.getAllKeys();
-        const reviewKeys = allKeys.filter((key) => key.startsWith(REVIEW_KEY_PREFIX));
         const languageKeys = allKeys.filter((key) => key.startsWith(LANGUAGE_KEY_PREFIX));
-        const savedReviews = reviewKeys.length ? await AsyncStorage.multiGet(reviewKeys) : [];
         const savedLanguages = languageKeys.length
           ? await AsyncStorage.multiGet(languageKeys)
           : [];
-        for (const [key, json] of savedReviews) {
-          if (json === null) {
-            continue;
-          }
-          const idText = key.slice(REVIEW_KEY_PREFIX.length);
-          if (!isPatientDataId(idText)) {
-            errors.push(`Unexpected review key: ${key}`);
-            continue;
-          }
-          try {
-            const record: unknown = JSON.parse(json);
-            if (!isLocalReviewRecord(record)) {
-              throw new Error('Stored review has an invalid shape.');
-            }
-            loadedReviews[idText] = record;
-          } catch (error) {
-            errors.push(`${idText}: ${errorMessage(error)}`);
-          }
-        }
         for (const [key, language] of savedLanguages) {
           if (language === null) {
             continue;
@@ -204,9 +168,8 @@ export function SessionProvider({ children }: PropsWithChildren) {
 
       if (active) {
         setCreatedPatients(loadedPatients);
-        setReviews(loadedReviews);
         setPatientLanguages(loadedLanguages);
-        setReviewStorageError(
+        setStorageError(
           errors.length ? `Could not load saved data (${errors.join('; ')}).` : null,
         );
         setLocalDataLoaded(true);
@@ -229,23 +192,6 @@ export function SessionProvider({ children }: PropsWithChildren) {
     setCurrentPatientId(null);
   }, []);
 
-  const reviewPlan = useCallback(
-    (id: PatientDataId, record: LocalReviewRecord) => {
-      const updated = { ...reviews, [id]: record };
-      setReviews(updated);
-      storageQueue.current = storageQueue.current
-        .catch(() => undefined)
-        .then(() =>
-          AsyncStorage.setItem(`${REVIEW_KEY_PREFIX}${id}`, JSON.stringify(record)),
-        )
-        .then(() => setReviewStorageError(null))
-        .catch((error: unknown) => {
-          setReviewStorageError(`Could not save this review: ${errorMessage(error)}`);
-        });
-    },
-    [reviews],
-  );
-
   const setPatientLanguage = useCallback(
     (id: PatientDataId, language: PatientLanguage) => {
       setPatientLanguages((previous) => ({ ...previous, [id]: language }));
@@ -254,30 +200,13 @@ export function SessionProvider({ children }: PropsWithChildren) {
         .then(() =>
           AsyncStorage.setItem(`${LANGUAGE_KEY_PREFIX}${id}`, language),
         )
-        .then(() => setReviewStorageError(null))
+        .then(() => setStorageError(null))
         .catch((error: unknown) => {
-          setReviewStorageError(`Could not save this language choice: ${errorMessage(error)}`);
+          setStorageError(`Could not save this language choice: ${errorMessage(error)}`);
         });
     },
     [],
   );
-
-  const clearSavedReviews = useCallback(() => {
-    setReviews({});
-    storageQueue.current = storageQueue.current
-      .catch(() => undefined)
-      .then(async () => {
-        const keys = await AsyncStorage.getAllKeys();
-        const reviewKeys = keys.filter((key) => key.startsWith(REVIEW_KEY_PREFIX));
-        if (reviewKeys.length) {
-          await AsyncStorage.multiRemove(reviewKeys);
-        }
-      })
-      .then(() => setReviewStorageError(null))
-      .catch((error: unknown) => {
-        setReviewStorageError(`Could not clear saved reviews: ${errorMessage(error)}`);
-      });
-  }, []);
 
   const createPatient = useCallback(
     async (input: NewPatientInput) => {
@@ -321,9 +250,9 @@ export function SessionProvider({ children }: PropsWithChildren) {
       storageQueue.current = storageQueue.current
         .catch(() => undefined)
         .then(() => AsyncStorage.setItem(PATIENTS_STORAGE_KEY, JSON.stringify(updated)))
-        .then(() => setReviewStorageError(null))
+        .then(() => setStorageError(null))
         .catch((error: unknown) => {
-          setReviewStorageError(`Could not save this patient: ${errorMessage(error)}`);
+          setStorageError(`Could not save this patient: ${errorMessage(error)}`);
         });
       await storageQueue.current;
       return patient;
@@ -331,32 +260,51 @@ export function SessionProvider({ children }: PropsWithChildren) {
     [createdPatients, currentUser],
   );
 
-  const generatePatient = useCallback(async (patient: CreatedPatientProfile) => {
-    if (currentUser?.role !== 'clinician' || generatingIds.current.has(patient.id)) return;
-    generatingIds.current.add(patient.id);
-    setGeneratingPatients((previous) => ({ ...previous, [patient.id]: true }));
-    try {
-      const generation = await requestPlan(patient);
-      setCreatedPatients((previous) => previous.map((item) =>
-        item.id === patient.id ? { ...item, generation } : item,
-      ));
-      storageQueue.current = storageQueue.current.catch(() => undefined).then(async () => {
-        const raw = await AsyncStorage.getItem(PATIENTS_STORAGE_KEY);
-        const stored = raw ? parseCreatedPatients(raw) : [];
-        if (!stored.some((item) => item.id === patient.id)) {
-          throw new Error("The patient profile was not saved.");
+  const requestPatientPlan = useCallback(
+    (
+      id: PatientDataId,
+      input: Pick<NewPatientInput, 'language' | 'diagnosis' | 'dischargeSummary'>,
+    ) => {
+      const currentRequest = planRequests.current.get(id);
+      if (currentRequest) {
+        return currentRequest;
+      }
+
+      generatingIds.current.add(id);
+      setGeneratingPatients((previous) => ({ ...previous, [id]: true }));
+      const request = (async () => {
+        try {
+          const generation = await requestPlan(input);
+          setServerPlans((previous) => ({ ...previous, [id]: generation }));
+          if (id.startsWith('patient-created-')) {
+            setCreatedPatients((previous) => previous.map((patient) =>
+              patient.id === id ? { ...patient, generation } : patient,
+            ));
+            storageQueue.current = storageQueue.current.catch(() => undefined).then(async () => {
+              const raw = await AsyncStorage.getItem(PATIENTS_STORAGE_KEY);
+              const stored = raw ? parseCreatedPatients(raw) : [];
+              if (!stored.some((patient) => patient.id === id)) {
+                throw new Error('The patient profile was not saved.');
+              }
+              await AsyncStorage.setItem(PATIENTS_STORAGE_KEY, JSON.stringify(stored.map((patient) =>
+                patient.id === id ? { ...patient, generation } : patient,
+              )));
+            }).catch((error: unknown) => {
+              setStorageError(`Could not save this plan on the device: ${errorMessage(error)}`);
+            });
+          }
+          return generation;
+        } finally {
+          generatingIds.current.delete(id);
+          setGeneratingPatients((previous) => ({ ...previous, [id]: false }));
+          planRequests.current.delete(id);
         }
-        await AsyncStorage.setItem(PATIENTS_STORAGE_KEY, JSON.stringify(stored.map((item) =>
-          item.id === patient.id ? { ...item, generation } : item,
-        )));
-      }).catch((error: unknown) => {
-        setReviewStorageError(`Could not save this plan on the device: ${errorMessage(error)}`);
-      });
-    } finally {
-      generatingIds.current.delete(patient.id);
-      setGeneratingPatients((previous) => ({ ...previous, [patient.id]: false }));
-    }
-  }, [currentUser]);
+      })();
+      planRequests.current.set(id, request);
+      return request;
+    },
+    [],
+  );
 
   const value = useMemo<SessionValue>(
     () => ({
@@ -364,31 +312,27 @@ export function SessionProvider({ children }: PropsWithChildren) {
       currentPatientId,
       createdPatients,
       generatingPatients,
-      generatePatient,
+      serverPlans,
+      requestPatientPlan,
       signIn,
       signOut,
-      reviews,
       patientLanguages,
-      reviewPlan,
       setPatientLanguage,
-      clearSavedReviews,
       createPatient,
       localDataLoaded,
-      reviewStorageError,
+      storageError,
     }),
     [
-      clearSavedReviews,
       createPatient,
       currentPatientId,
       currentUser,
       patientLanguages,
       createdPatients,
       generatingPatients,
-      generatePatient,
       localDataLoaded,
-      reviewPlan,
-      reviewStorageError,
-      reviews,
+      requestPatientPlan,
+      serverPlans,
+      storageError,
       setPatientLanguage,
       signIn,
       signOut,

@@ -1,5 +1,13 @@
 import { useEffect, useState, type PropsWithChildren } from 'react';
-import { Platform, Pressable, ScrollView, StyleSheet, Text, View } from 'react-native';
+import {
+  Platform,
+  Pressable,
+  RefreshControl,
+  ScrollView,
+  StyleSheet,
+  Text,
+  View,
+} from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
 
 import { resolvePatientBundle } from '@/data/plans';
@@ -49,23 +57,60 @@ export function PatientScreen({ title, subtitle, eyebrow, children }: PatientScr
     currentUser,
     currentPatientId,
     createdPatients,
+    serverPlans,
     patientLanguages,
     setPatientLanguage,
-    reviewStorageError,
-    generatePatient,
+    storageError,
+    requestPatientPlan,
     generatingPatients,
   } = useSession();
+  const [refreshing, setRefreshing] = useState(false);
+  const [refreshError, setRefreshError] = useState('');
   const createdPatient = createdPatients.find((patient) => patient.id === currentPatientId);
+  const staticBundle = currentPatientId && !createdPatient
+    ? resolvePatientBundle(currentPatientId, [])
+    : undefined;
+  const currentPlan = currentPatientId
+    ? serverPlans[currentPatientId] ?? createdPatient?.generation
+    : undefined;
+  const planHeld = createdPatient
+    ? currentPlan?.status !== 'ready'
+    : currentPlan
+      ? currentPlan.status !== 'ready'
+      : Boolean(staticBundle && !staticBundle.review.verified);
   const selectedLanguage = currentPatientId
     ? patientLanguages[currentPatientId] ??
       createdPatient?.language ??
       resolvePatientBundle(currentPatientId, createdPatients)?.language ??
       'en'
     : 'en';
+  const refreshHeldPlan = async () => {
+    const diagnosis = createdPatient?.diagnosis ?? staticBundle?.diagnosisSummary.text;
+    const dischargeSummary = createdPatient?.dischargeSummary ?? staticBundle?.sourceText;
+    if (!currentPatientId || !planHeld || !diagnosis || !dischargeSummary) return;
+    setRefreshing(true);
+    setRefreshError('');
+    try {
+      await requestPatientPlan(currentPatientId, {
+        language: selectedLanguage,
+        diagnosis,
+        dischargeSummary,
+      });
+    } catch (error) {
+      setRefreshError(`Could not check the plan status: ${error instanceof Error ? error.message : String(error)}`);
+    } finally {
+      setRefreshing(false);
+    }
+  };
 
   return (
     <SafeAreaView style={styles.safeArea} edges={['top']}>
-      <ScrollView contentContainerStyle={styles.content}>
+      <ScrollView
+        contentContainerStyle={styles.content}
+        refreshControl={planHeld ? (
+          <RefreshControl refreshing={refreshing} onRefresh={() => void refreshHeldPlan()} />
+        ) : undefined}
+      >
         <View style={styles.heading}>
           <Text style={styles.eyebrow}>
             {eyebrow ??
@@ -101,27 +146,23 @@ export function PatientScreen({ title, subtitle, eyebrow, children }: PatientScr
             </View>
           ) : null}
         </View>
-        {reviewStorageError ? <Text style={styles.storageError}>{reviewStorageError}</Text> : null}
+        {storageError ? <Text style={styles.storageError}>{storageError}</Text> : null}
+        {refreshError ? <Text style={styles.storageError}>{refreshError}</Text> : null}
         {createdPatient && generatingPatients[createdPatient.id] ? <GenerationProgress /> : null}
         {createdPatient && !generatingPatients[createdPatient.id]
-          && createdPatient.generation?.status !== 'ready' ? (
+          && currentPlan?.status !== 'ready' ? (
           <Card>
-            <SectionTitle>Plan not generated</SectionTitle>
+            <SectionTitle>Plan held</SectionTitle>
             <Text style={textStyles.body}>
-              {createdPatient.generation?.status === 'failed'
-                ? createdPatient.generation.message : 'No verified plan has been returned.'}
+              {currentPlan?.status === 'failed'
+                ? currentPlan.message
+                : 'No verified plan has been returned by the server.'}
             </Text>
-            {createdPatient.generation?.status === 'failed' && currentUser?.role === 'clinician'
-              ? createdPatient.generation.flags?.map((flag, index) => (
+            {currentPlan?.status === 'failed'
+              ? currentPlan.flags?.map((flag, index) => (
                 <Text key={`${index}-${flag}`} style={textStyles.muted}>• {flag}</Text>
               )) : null}
-            {currentUser?.role === 'clinician' ? (
-              <Pressable accessibilityRole="button" onPress={() => void generatePatient(createdPatient)}>
-                <Text style={textStyles.action}>
-                  {createdPatient.generation ? 'Retry generation' : 'Generate plan'}
-                </Text>
-              </Pressable>
-            ) : null}
+            <Text style={textStyles.muted}>Pull down to check the plan status again.</Text>
           </Card>
         ) : null}
         {children}
@@ -147,47 +188,47 @@ export function HoldMark({ color = colors.hold }: { color?: string }) {
   );
 }
 
-export function CheckMark({ color = colors.accent }: { color?: string }) {
-  return (
-    <View style={[styles.mark, { borderColor: color }]}>
-      <View style={[styles.markCheck, { borderColor: color }]} />
-    </View>
-  );
-}
-
 /**
- * What a patient sees when the plan has not been cleared: no plan text, no
- * timetable, nothing to read as guidance. It has to be unmistakable at a glance.
+ * The server has not returned a verified plan, so no care artifacts are shown.
  */
-export function ReviewPending({ bundle }: { bundle: PatientBundle }) {
-  const { currentUser, reviews } = useSession();
-  const review = reviews[bundle.id];
-  if (bundle.review.verified || review || currentUser?.role !== 'patient') {
+export function PlanHeld({
+  bundle,
+  children,
+}: PropsWithChildren<{ bundle: PatientBundle }>) {
+  const { serverPlans } = useSession();
+  const serverPlan = serverPlans[bundle.id];
+  if (serverPlan?.status === 'ready' || (!serverPlan && bundle.review.verified)) {
     return null;
   }
+  const flags = serverPlan?.status === 'failed'
+    ? serverPlan.flags?.length ? serverPlan.flags : [serverPlan.message]
+    : bundle.review.flags;
 
   return (
-    <PatientScreen title="Plan held" subtitle="Not shown until a clinician signs it">
+    <PatientScreen title="Plan held" subtitle="Not shown until the server returns a verified plan">
       <View style={styles.holdBand}>
         <View style={styles.holdHead}>
           <HoldMark />
-          <Text style={styles.holdLabel}>Awaiting clinician review</Text>
+          <Text style={styles.holdLabel}>Held by the server</Text>
         </View>
-        <Text style={styles.holdHeadline}>Your care plan is written, but it is not cleared yet.</Text>
+        <Text style={styles.holdHeadline}>This plan is not available yet.</Text>
         <Text style={textStyles.body}>
-          A clinician has to check this plan against your discharge summary and put their name on
-          it. Until then it stays here and cannot be read out or downloaded.
+          The plan, timetable, fridge sheet, and read-aloud stay hidden until the server returns a
+          verified plan. Pull down to check the plan status again.
         </Text>
       </View>
-      <Card>
-        <SectionTitle>What is being checked</SectionTitle>
-        {bundle.review.flags.map((flag, index) => (
-          <View key={flag} style={styles.flagRow}>
-            <Text style={styles.flagNumber}>{String(index + 1).padStart(2, '0')}</Text>
-            <Text style={textStyles.body}>{patientFlagText(flag)}</Text>
-          </View>
-        ))}
-      </Card>
+      {flags.length ? (
+        <Card>
+          <SectionTitle>Why it is held</SectionTitle>
+          {flags.map((flag, index) => (
+            <View key={`${index}-${flag}`} style={styles.flagRow}>
+              <Text style={styles.flagNumber}>{String(index + 1).padStart(2, '0')}</Text>
+              <Text style={textStyles.body}>{patientFlagText(flag)}</Text>
+            </View>
+          ))}
+        </Card>
+      ) : null}
+      {children}
     </PatientScreen>
   );
 }
@@ -316,14 +357,6 @@ const styles = StyleSheet.create({
   markBar: {
     width: 10,
     height: 2.4,
-  },
-  markCheck: {
-    width: 9,
-    height: 5,
-    borderLeftWidth: 2,
-    borderBottomWidth: 2,
-    transform: [{ rotate: '-45deg' }],
-    marginTop: -2,
   },
   holdBand: {
     gap: space.x3,

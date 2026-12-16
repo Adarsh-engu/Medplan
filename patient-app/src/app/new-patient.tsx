@@ -17,7 +17,7 @@ import { useSession } from '@/state/SessionContext';
 import type { PatientLanguage } from '@/demoAccounts';
 
 export default function NewPatientScreen() {
-  const { currentUser, createPatient, generatePatient } = useSession();
+  const { currentUser, createPatient, requestPatientPlan } = useSession();
   const [name, setName] = useState('');
   const [age, setAge] = useState('');
   const [language, setLanguage] = useState<PatientLanguage>('en');
@@ -55,7 +55,7 @@ export default function NewPatientScreen() {
         dischargeSummary,
       });
       router.replace('/(tabs)/plan');
-      void generatePatient(patient);
+      void requestPatientPlan(patient.id, patient);
     } catch (submitError) {
       setError(submitError instanceof Error ? submitError.message : String(submitError));
       setSaving(false);

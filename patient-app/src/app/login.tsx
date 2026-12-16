@@ -13,9 +13,8 @@ export default function LoginScreen() {
     signIn,
     createdPatients,
     patientLanguages,
-    clearSavedReviews,
     localDataLoaded,
-    reviewStorageError,
+    storageError,
   } = useSession();
   if (currentUser) {
     return <Redirect href="/(tabs)/plan" />;
@@ -86,18 +85,9 @@ export default function LoginScreen() {
         <Text style={styles.note}>
           {localDataLoaded
             ? 'Demo sign-in is local. No password and no server account is used.'
-            : 'Loading local patients and reviews…'}
+            : 'Loading local patients and language choices…'}
         </Text>
-        {reviewStorageError ? <Text style={styles.error}>{reviewStorageError}</Text> : null}
-        {localDataLoaded ? (
-          <Pressable
-            accessibilityRole="button"
-            onPress={clearSavedReviews}
-            style={styles.clearButton}
-          >
-            <Text style={styles.clearText}>Clear saved reviews for testing</Text>
-          </Pressable>
-        ) : null}
+        {storageError ? <Text style={styles.error}>{storageError}</Text> : null}
       </ScrollView>
     </SafeAreaView>
   );
@@ -213,15 +203,5 @@ const styles = StyleSheet.create({
     fontSize: 12,
     lineHeight: 18,
     textAlign: 'center',
-  },
-  clearButton: {
-    alignSelf: 'center',
-    paddingVertical: space.x2,
-  },
-  clearText: {
-    color: colors.muted,
-    fontFamily: fonts.sans,
-    fontSize: 12,
-    textDecorationLine: 'underline',
   },
 });
