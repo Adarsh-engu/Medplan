@@ -12,9 +12,13 @@ the page and the command line cannot drift apart.
 from __future__ import annotations
 
 import base64
+import hashlib
 import html
+import json
 import re
 import secrets
+import threading
+import uuid
 from dataclasses import dataclass, field
 from datetime import datetime
 from pathlib import Path
@@ -33,7 +37,12 @@ from starlette.requests import Request
 
 from medplain import review
 from medplain.check import FaithfulnessReport, check_faithfulness
-from medplain.fridge_sheet import build_fridge_sheet_pdf, build_timetable, summary_id_from_text
+from medplain.fridge_sheet import (
+    _PATIENT_NAME,
+    build_fridge_sheet_pdf,
+    build_timetable,
+    summary_id_from_text,
+)
 from medplain.model import create_model_client
 from medplain.planner import NeedsReview, extract_care_plan
 from medplain.render_english import render_english
@@ -45,6 +54,24 @@ MAX_UPLOAD_BYTES = 200_000
 PROJECT_ROOT = Path(__file__).resolve().parents[2]
 TEMPLATE_DIR = Path(__file__).resolve().parent / "templates"
 STATIC_DIR = Path(__file__).resolve().parent / "static"
+PATIENT_ACCOUNTS_PATH = PROJECT_ROOT / ".cache" / "patient-accounts.jsonl"
+_PATIENT_ACCOUNTS_LOCK = threading.RLock()
+_BASE_PATIENT_ACCOUNTS: tuple[dict[str, Any], ...] = (
+    {
+        "id": "patient-a",
+        "name": "Patient A · తెలుగు",
+        "role": "patient",
+        "dataId": "patient-a",
+        "language": "te",
+    },
+    {
+        "id": "patient-b",
+        "name": "Patient B · English",
+        "role": "patient",
+        "dataId": "patient-b",
+        "language": "en",
+    },
+)
 
 templates = Jinja2Templates(directory=str(TEMPLATE_DIR))
 app = FastAPI(title="medplain")
@@ -102,6 +129,25 @@ class PlanResponse(BaseModel):
     flag_reasons: list[str] | None = None
 
 
+class PatientAccountResponse(BaseModel):
+    """Patient login entry and only the plan artifacts currently cleared for release."""
+
+    model_config = ConfigDict(populate_by_name=True)
+
+    id: str
+    name: str
+    role: Literal["patient"] = "patient"
+    data_id: str = Field(alias="dataId")
+    language: Literal["en", "te"]
+    age: int | None = None
+    diagnosis: str | None = None
+    generation: dict[str, Any] | None = None
+
+
+class PatientAccountsResponse(BaseModel):
+    patients: list[PatientAccountResponse]
+
+
 @dataclass
 class Panel:
     """One rendered output (English or Telugu) with its faithfulness report."""
@@ -142,6 +188,9 @@ class RunResult:
     english_plan: str = ""
     telugu_plan: str = ""
     timetable: list[dict[str, Any]] = field(default_factory=list)
+    patient_name: str = ""
+    assignment_token: str = ""
+    assigned_patient: str = ""
 
 
 @dataclass
@@ -152,6 +201,144 @@ class _PendingWebRun:
 
 
 _PENDING_WEB_RUNS: dict[str, _PendingWebRun] = {}
+_ASSIGNABLE_WEB_RUNS: dict[str, _PendingWebRun] = {}
+
+
+def _patient_name_from_text(source_text: str) -> str | None:
+    """Return a patient name from the source header, if it has one."""
+    match = _PATIENT_NAME.search(source_text)
+    return match.group(1).strip(" \t-") if match else None
+
+
+def _summary_id_from_text(source_text: str) -> str:
+    fallback = "WEB-" + hashlib.sha256(source_text.encode("utf-8")).hexdigest()[:24].upper()
+    return summary_id_from_text(source_text, fallback=fallback)
+
+
+def _read_patient_accounts() -> list[dict[str, Any]]:
+    path = PATIENT_ACCOUNTS_PATH
+    if not path.exists():
+        return []
+    records: list[dict[str, Any]] = []
+    with path.open(encoding="utf-8") as stream:
+        for line_number, line in enumerate(stream, start=1):
+            if not line.strip():
+                continue
+            try:
+                record = json.loads(line)
+            except json.JSONDecodeError as error:
+                raise ValueError(f"{path}:{line_number} is malformed JSON") from error
+            if not isinstance(record, dict):
+                raise ValueError(f"{path}:{line_number} must contain a JSON object")
+            records.append(record)
+    return records
+
+
+def _write_patient_accounts(records: list[dict[str, Any]]) -> None:
+    path = PATIENT_ACCOUNTS_PATH
+    path.parent.mkdir(parents=True, exist_ok=True)
+    temporary_path = path.with_name(f"{path.name}.tmp")
+    with temporary_path.open("w", encoding="utf-8", newline="\n") as stream:
+        for record in records:
+            stream.write(json.dumps(record, ensure_ascii=False, separators=(",", ":")) + "\n")
+    temporary_path.replace(path)
+
+
+def _ready_patient_generation(
+    record: dict[str, Any],
+    fridge_sheet: str,
+) -> dict[str, Any]:
+    english = record.get("english_plan")
+    telugu = record.get("telugu_plan")
+    timetable = record.get("timetable")
+    if (
+        not isinstance(english, str)
+        or not english.strip()
+        or not isinstance(telugu, str)
+        or not telugu.strip()
+        or not isinstance(timetable, list)
+        or not fridge_sheet.startswith("data:application/pdf;base64,")
+    ):
+        raise ValueError(f"Released patient plan {record.get('id')} has incomplete artifacts.")
+    return {
+        "status": "ready",
+        "english": english,
+        "telugu": telugu,
+        "timetable": timetable,
+        "pdf": fridge_sheet,
+    }
+
+
+def _patient_generation(record: dict[str, Any]) -> dict[str, Any]:
+    if record.get("verified") is True:
+        fridge_sheet = record.get("fridge_sheet")
+        if not isinstance(fridge_sheet, str):
+            raise ValueError(f"Verified patient plan {record.get('id')} has no fridge sheet.")
+        return _ready_patient_generation(record, fridge_sheet)
+
+    summary_id = record.get("summary_id")
+    flags = record.get("review_flags")
+    if (
+        not isinstance(summary_id, str)
+        or not isinstance(flags, list)
+        or any(not isinstance(flag, str) for flag in flags)
+        or not flags
+    ):
+        return {
+            "status": "failed",
+            "message": "The server flagged this plan and withheld its artifacts.",
+            "flags": flags if isinstance(flags, list) else [],
+        }
+
+    review_record = review.load_review_record(
+        summary_id,
+        path=review.REVIEW_LOG_PATH,
+    )
+    if review_record is None or review_record.flagged != tuple(flags):
+        return {
+            "status": "failed",
+            "message": "The server flagged this plan and withheld its artifacts.",
+            "flags": flags,
+        }
+
+    source_text = record.get("source_text")
+    plan_json = record.get("plan_json")
+    if not isinstance(source_text, str) or not isinstance(plan_json, str):
+        raise ValueError(f"Reviewed patient plan {record.get('id')} is missing its source data.")
+    plan = CarePlan.model_validate_json(plan_json, context={"source_text": source_text})
+    fridge_pdf = build_fridge_sheet_pdf(
+        plan,
+        source_text,
+        summary_id,
+        review_attribution=review.review_attribution(review_record),
+        review_flags=tuple(flags),
+    )
+    return _ready_patient_generation(
+        record,
+        "data:application/pdf;base64," + base64.b64encode(fridge_pdf).decode("ascii"),
+    )
+
+
+def _patient_account_rows() -> list[dict[str, Any]]:
+    with _PATIENT_ACCOUNTS_LOCK:
+        assigned_accounts = _read_patient_accounts()
+    accounts = [dict(account) for account in _BASE_PATIENT_ACCOUNTS]
+    for record in assigned_accounts:
+        generation = _patient_generation(record)
+        account = {
+            "id": record["id"],
+            "name": record["name"],
+            "role": "patient",
+            "dataId": record["dataId"],
+            "language": record.get("language", "en"),
+            "generation": generation,
+        }
+        if generation["status"] == "ready":
+            account["diagnosis"] = record.get("diagnosis")
+        if isinstance(record.get("age"), int):
+            account["age"] = record["age"]
+        accounts.append(account)
+    return accounts
 
 
 def _needle_pattern(needle: str) -> str:
@@ -286,7 +473,7 @@ def run_pipeline(source_text: str, translate: bool = True) -> RunResult:
         )
     else:
         headline = "At least one output contains text the checker could not trace to the source."
-    summary_id = summary_id_from_text(source_text)
+    summary_id = _summary_id_from_text(source_text)
     try:
         review_record = review.authorize_export(
             summary_id,
@@ -394,6 +581,18 @@ async def api_plan(payload: PlanRequest) -> PlanResponse:
     )
 
 
+@app.get(
+    "/api/patients",
+    response_model=PatientAccountsResponse,
+    response_model_exclude_none=True,
+)
+def api_patients() -> PatientAccountsResponse:
+    """Return patient login accounts and only plans cleared for patient use."""
+    return PatientAccountsResponse(
+        patients=[PatientAccountResponse.model_validate(row) for row in _patient_account_rows()]
+    )
+
+
 @app.post("/run", response_class=HTMLResponse)
 async def run_form(request: Request) -> HTMLResponse:
     form = await request.form()
@@ -415,6 +614,19 @@ async def run_form(request: Request) -> HTMLResponse:
     use_translation = form.get("translate") is not None
     try:
         result = await run_in_threadpool(run_pipeline, text, use_translation)
+        result.summary_id = result.summary_id or _summary_id_from_text(text)
+        result.patient_name = _patient_name_from_text(text) or ""
+        if result.plan_json:
+            plan = CarePlan.model_validate_json(
+                result.plan_json,
+                context={"source_text": text},
+            )
+            result.assignment_token = secrets.token_urlsafe(24)
+            _ASSIGNABLE_WEB_RUNS[result.assignment_token] = _PendingWebRun(
+                result,
+                plan,
+                text,
+            )
     except Exception as error:  # show the failure instead of an empty 500 page
         return _page(
             request,
@@ -422,6 +634,74 @@ async def run_form(request: Request) -> HTMLResponse:
             status_code=500,
         )
     return _page(request, _context(result=result, source_text=text, translate=use_translation))
+
+
+@app.post("/assign", response_class=HTMLResponse)
+async def assign_patient(request: Request) -> HTMLResponse:
+    form = await request.form()
+    token = form.get("assignment_token")
+    pending = _ASSIGNABLE_WEB_RUNS.get(token) if isinstance(token, str) else None
+    if pending is None:
+        return _page(
+            request,
+            _context(error="This generated plan is no longer available to assign."),
+            status_code=400,
+        )
+
+    patient_name = form.get("patient_name")
+    name = patient_name.strip() if isinstance(patient_name, str) else ""
+    if not name or len(name) > 200:
+        return _page(
+            request,
+            _context(
+                result=pending.result,
+                source_text=pending.source_text,
+                error="Enter a patient name of 1 to 200 characters.",
+            ),
+            status_code=400,
+        )
+
+    try:
+        with _PATIENT_ACCOUNTS_LOCK:
+            records = _read_patient_accounts()
+            patient_id = f"patient-created-{uuid.uuid4().hex}"
+            while any(record.get("id") == patient_id for record in records):
+                patient_id = f"patient-created-{uuid.uuid4().hex}"
+            account = {
+                "id": patient_id,
+                "name": name,
+                "dataId": patient_id,
+                "language": "en",
+                "diagnosis": pending.plan.diagnosis_summary.text,
+                "summary_id": pending.result.summary_id,
+                "verified": pending.result.verified,
+                "review_flags": list(pending.result.review_flags),
+                "plan_json": pending.plan.model_dump_json(),
+                "source_text": pending.source_text,
+                "english_plan": pending.result.english_plan,
+                "telugu_plan": pending.result.telugu_plan,
+                "timetable": pending.result.timetable,
+                "fridge_sheet": pending.result.fridge_sheet_data_uri,
+            }
+            records.append(account)
+            _write_patient_accounts(records)
+    except (OSError, ValueError, KeyError) as error:
+        return _page(
+            request,
+            _context(
+                result=pending.result,
+                source_text=pending.source_text,
+                error=f"Could not assign this plan: {error}",
+            ),
+            status_code=500,
+        )
+
+    pending.result.assigned_patient = name
+    _ASSIGNABLE_WEB_RUNS.pop(token, None)
+    return _page(
+        request,
+        _context(result=pending.result, source_text=pending.source_text, translate=True),
+    )
 
 
 @app.post("/review", response_class=HTMLResponse)

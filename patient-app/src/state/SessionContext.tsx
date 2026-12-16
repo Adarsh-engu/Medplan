@@ -10,34 +10,29 @@ import {
   type PropsWithChildren,
 } from 'react';
 
-import type {
-  CreatedPatientProfile,
-  DemoAccount,
-  NewPatientInput,
-  PatientDataId,
-  PatientLanguage,
+import {
+  BUNDLED_PATIENT_ACCOUNTS,
+  fetchPatientAccounts,
+  mergePatientAccounts,
+  type DemoAccount,
+  type PatientDataId,
+  type PatientLanguage,
 } from '@/demoAccounts';
-import { isPlanGeneration, requestPlan } from '@/planApi';
-import type { PlanGeneration } from '@/planApi';
 
 const LANGUAGE_KEY_PREFIX = '@patient-app/language:';
-const PATIENTS_STORAGE_KEY = '@patient-app/patients';
 
 interface SessionValue {
   currentUser: DemoAccount | null;
   currentPatientId: PatientDataId | null;
-  createdPatients: CreatedPatientProfile[];
-  generatingPatients: Partial<Record<PatientDataId, boolean>>;
-  serverPlans: Partial<Record<PatientDataId, PlanGeneration>>;
-  requestPatientPlan: (
-    id: PatientDataId,
-    input: Pick<NewPatientInput, 'language' | 'diagnosis' | 'dischargeSummary'>,
-  ) => Promise<PlanGeneration>;
+  accounts: DemoAccount[];
+  accountsLoading: boolean;
+  accountsLoaded: boolean;
+  accountsError: string | null;
+  refreshAccounts: () => Promise<void>;
   signIn: (user: DemoAccount) => void;
   signOut: () => void;
   patientLanguages: Partial<Record<PatientDataId, PatientLanguage>>;
   setPatientLanguage: (id: PatientDataId, language: PatientLanguage) => void;
-  createPatient: (input: NewPatientInput) => Promise<CreatedPatientProfile>;
   localDataLoaded: boolean;
   storageError: string | null;
 }
@@ -52,57 +47,6 @@ function isPatientDataId(value: string): value is PatientDataId {
   );
 }
 
-function isCreatedPatientProfile(value: unknown): value is CreatedPatientProfile {
-  if (!value || typeof value !== 'object') {
-    return false;
-  }
-  const id = Reflect.get(value, 'id');
-  const name = Reflect.get(value, 'name');
-  const age = Reflect.get(value, 'age');
-  const language = Reflect.get(value, 'language');
-  const diagnosis = Reflect.get(value, 'diagnosis');
-  const dischargeSummary = Reflect.get(value, 'dischargeSummary');
-  const generation = Reflect.get(value, 'generation');
-  const legacySampleId = Reflect.get(value, 'samplePlanId');
-
-  return (
-    typeof id === 'string' &&
-    id.startsWith('patient-created-') &&
-    isPatientDataId(id) &&
-    typeof name === 'string' &&
-    name.trim().length > 0 &&
-    typeof age === 'number' &&
-    Number.isInteger(age) &&
-    age > 0 &&
-    age <= 130 &&
-    (language === 'en' || language === 'te') &&
-    typeof diagnosis === 'string' &&
-    diagnosis.trim().length > 0 &&
-    typeof dischargeSummary === 'string' &&
-    dischargeSummary.trim().length > 0 &&
-    (legacySampleId === 'patient-a' || legacySampleId === 'patient-b') &&
-    (generation === undefined || isPlanGeneration(generation))
-  );
-}
-
-function parseCreatedPatients(json: string): CreatedPatientProfile[] {
-  const value: unknown = JSON.parse(json);
-  if (!Array.isArray(value)) {
-    throw new Error('Stored patient list must be an array.');
-  }
-  const patients: CreatedPatientProfile[] = [];
-  for (const patient of value) {
-    if (!isCreatedPatientProfile(patient)) {
-      throw new Error('Stored patient has an invalid shape.');
-    }
-    if (patients.some((item) => item.id === patient.id)) {
-      throw new Error(`Duplicate stored patient ID: ${patient.id}`);
-    }
-    patients.push(patient);
-  }
-  return patients;
-}
-
 function errorMessage(error: unknown) {
   return error instanceof Error ? error.message : String(error);
 }
@@ -110,49 +54,35 @@ function errorMessage(error: unknown) {
 export function SessionProvider({ children }: PropsWithChildren) {
   const [currentUser, setCurrentUser] = useState<DemoAccount | null>(null);
   const [currentPatientId, setCurrentPatientId] = useState<PatientDataId | null>(null);
-  const [createdPatients, setCreatedPatients] = useState<CreatedPatientProfile[]>([]);
-  const generatingIds = useRef(new Set<PatientDataId>());
-  const [generatingPatients, setGeneratingPatients] = useState<
-    Partial<Record<PatientDataId, boolean>>
-  >({});
-  const [serverPlans, setServerPlans] = useState<
-    Partial<Record<PatientDataId, PlanGeneration>>
-  >({});
+  const [accounts, setAccounts] = useState<DemoAccount[]>(() =>
+    mergePatientAccounts(BUNDLED_PATIENT_ACCOUNTS),
+  );
+  const [accountsLoading, setAccountsLoading] = useState(false);
+  const [accountsLoaded, setAccountsLoaded] = useState(false);
+  const [accountsError, setAccountsError] = useState<string | null>(null);
   const [patientLanguages, setPatientLanguages] = useState<
     Partial<Record<PatientDataId, PatientLanguage>>
   >({});
   const [localDataLoaded, setLocalDataLoaded] = useState(false);
   const [storageError, setStorageError] = useState<string | null>(null);
+  const accountRequest = useRef<Promise<void> | null>(null);
   const storageQueue = useRef<Promise<void>>(Promise.resolve());
-  const planRequests = useRef(new Map<PatientDataId, Promise<PlanGeneration>>());
 
   useEffect(() => {
     let active = true;
 
-    const loadLocalData = async () => {
-      const errors: string[] = [];
-      let loadedPatients: CreatedPatientProfile[] = [];
-      const loadedLanguages: Partial<Record<PatientDataId, PatientLanguage>> = {};
-
-      try {
-        const savedPatients = await AsyncStorage.getItem(PATIENTS_STORAGE_KEY);
-        if (savedPatients !== null) {
-          loadedPatients = parseCreatedPatients(savedPatients);
-        }
-      } catch (error) {
-        errors.push(`patients: ${errorMessage(error)}`);
-      }
-
+    const loadLocalPreferences = async () => {
       try {
         const allKeys = await AsyncStorage.getAllKeys();
         const languageKeys = allKeys.filter((key) => key.startsWith(LANGUAGE_KEY_PREFIX));
         const savedLanguages = languageKeys.length
           ? await AsyncStorage.multiGet(languageKeys)
           : [];
+        const loadedLanguages: Partial<Record<PatientDataId, PatientLanguage>> = {};
+        const errors: string[] = [];
+
         for (const [key, language] of savedLanguages) {
-          if (language === null) {
-            continue;
-          }
+          if (language === null) continue;
           const idText = key.slice(LANGUAGE_KEY_PREFIX.length);
           if (!isPatientDataId(idText)) {
             errors.push(`Unexpected language preference key: ${key}`);
@@ -162,24 +92,45 @@ export function SessionProvider({ children }: PropsWithChildren) {
             loadedLanguages[idText] = language;
           }
         }
-      } catch (error) {
-        errors.push(`local preferences: ${errorMessage(error)}`);
-      }
 
-      if (active) {
-        setCreatedPatients(loadedPatients);
-        setPatientLanguages(loadedLanguages);
-        setStorageError(
-          errors.length ? `Could not load saved data (${errors.join('; ')}).` : null,
-        );
-        setLocalDataLoaded(true);
+        if (active) {
+          setPatientLanguages(loadedLanguages);
+          setStorageError(errors.length ? errors.join('; ') : null);
+        }
+      } catch (error) {
+        if (active) {
+          setStorageError(`Could not load saved language choices: ${errorMessage(error)}`);
+        }
+      } finally {
+        if (active) setLocalDataLoaded(true);
       }
     };
 
-    void loadLocalData();
+    void loadLocalPreferences();
     return () => {
       active = false;
     };
+  }, []);
+
+  const refreshAccounts = useCallback(() => {
+    if (accountRequest.current) return accountRequest.current;
+    setAccountsLoading(true);
+    setAccountsError(null);
+    const request = fetchPatientAccounts()
+      .then((loadedAccounts) => {
+        setAccounts(mergePatientAccounts(loadedAccounts));
+        setAccountsLoaded(true);
+      })
+      .catch((error: unknown) => {
+        setAccountsError(errorMessage(error));
+        setAccountsLoaded(true);
+      })
+      .finally(() => {
+        setAccountsLoading(false);
+        accountRequest.current = null;
+      });
+    accountRequest.current = request;
+    return request;
   }, []);
 
   const signIn = useCallback((user: DemoAccount) => {
@@ -197,9 +148,7 @@ export function SessionProvider({ children }: PropsWithChildren) {
       setPatientLanguages((previous) => ({ ...previous, [id]: language }));
       storageQueue.current = storageQueue.current
         .catch(() => undefined)
-        .then(() =>
-          AsyncStorage.setItem(`${LANGUAGE_KEY_PREFIX}${id}`, language),
-        )
+        .then(() => AsyncStorage.setItem(`${LANGUAGE_KEY_PREFIX}${id}`, language))
         .then(() => setStorageError(null))
         .catch((error: unknown) => {
           setStorageError(`Could not save this language choice: ${errorMessage(error)}`);
@@ -208,134 +157,36 @@ export function SessionProvider({ children }: PropsWithChildren) {
     [],
   );
 
-  const createPatient = useCallback(
-    async (input: NewPatientInput) => {
-      if (currentUser?.role !== 'clinician') {
-        throw new Error('Only a clinician demo account can add a patient.');
-      }
-      const name = input.name.trim();
-      const diagnosis = input.diagnosis.trim();
-      const dischargeSummary = input.dischargeSummary.trim();
-      if (
-        !name ||
-        !diagnosis ||
-        !dischargeSummary ||
-        !Number.isInteger(input.age) ||
-        input.age <= 0 ||
-        input.age > 130
-      ) {
-        throw new Error('Enter a name, valid age, diagnosis, and discharge summary.');
-      }
-
-      let id = `patient-created-${Date.now().toString(36)}` as const;
-      let suffix = 1;
-      while (createdPatients.some((patient) => patient.id === id)) {
-        id = `patient-created-${Date.now().toString(36)}-${suffix}` as const;
-        suffix += 1;
-      }
-
-      const patient: CreatedPatientProfile = {
-        id,
-        name,
-        age: input.age,
-        language: input.language,
-        diagnosis,
-        dischargeSummary,
-        samplePlanId: 'patient-a', // Kept for compatibility; never displayed as this patient.
-      };
-      const updated = [...createdPatients, patient];
-      setCreatedPatients(updated);
-      setCurrentPatientId(patient.id);
-
-      storageQueue.current = storageQueue.current
-        .catch(() => undefined)
-        .then(() => AsyncStorage.setItem(PATIENTS_STORAGE_KEY, JSON.stringify(updated)))
-        .then(() => setStorageError(null))
-        .catch((error: unknown) => {
-          setStorageError(`Could not save this patient: ${errorMessage(error)}`);
-        });
-      await storageQueue.current;
-      return patient;
-    },
-    [createdPatients, currentUser],
-  );
-
-  const requestPatientPlan = useCallback(
-    (
-      id: PatientDataId,
-      input: Pick<NewPatientInput, 'language' | 'diagnosis' | 'dischargeSummary'>,
-    ) => {
-      const currentRequest = planRequests.current.get(id);
-      if (currentRequest) {
-        return currentRequest;
-      }
-
-      generatingIds.current.add(id);
-      setGeneratingPatients((previous) => ({ ...previous, [id]: true }));
-      const request = (async () => {
-        try {
-          const generation = await requestPlan(input);
-          setServerPlans((previous) => ({ ...previous, [id]: generation }));
-          if (id.startsWith('patient-created-')) {
-            setCreatedPatients((previous) => previous.map((patient) =>
-              patient.id === id ? { ...patient, generation } : patient,
-            ));
-            storageQueue.current = storageQueue.current.catch(() => undefined).then(async () => {
-              const raw = await AsyncStorage.getItem(PATIENTS_STORAGE_KEY);
-              const stored = raw ? parseCreatedPatients(raw) : [];
-              if (!stored.some((patient) => patient.id === id)) {
-                throw new Error('The patient profile was not saved.');
-              }
-              await AsyncStorage.setItem(PATIENTS_STORAGE_KEY, JSON.stringify(stored.map((patient) =>
-                patient.id === id ? { ...patient, generation } : patient,
-              )));
-            }).catch((error: unknown) => {
-              setStorageError(`Could not save this plan on the device: ${errorMessage(error)}`);
-            });
-          }
-          return generation;
-        } finally {
-          generatingIds.current.delete(id);
-          setGeneratingPatients((previous) => ({ ...previous, [id]: false }));
-          planRequests.current.delete(id);
-        }
-      })();
-      planRequests.current.set(id, request);
-      return request;
-    },
-    [],
-  );
-
   const value = useMemo<SessionValue>(
     () => ({
       currentUser,
       currentPatientId,
-      createdPatients,
-      generatingPatients,
-      serverPlans,
-      requestPatientPlan,
+      accounts,
+      accountsLoading,
+      accountsLoaded,
+      accountsError,
+      refreshAccounts,
       signIn,
       signOut,
       patientLanguages,
       setPatientLanguage,
-      createPatient,
       localDataLoaded,
       storageError,
     }),
     [
-      createPatient,
+      accounts,
+      accountsError,
+      accountsLoaded,
+      accountsLoading,
       currentPatientId,
       currentUser,
-      patientLanguages,
-      createdPatients,
-      generatingPatients,
       localDataLoaded,
-      requestPatientPlan,
-      serverPlans,
-      storageError,
+      patientLanguages,
+      refreshAccounts,
       setPatientLanguage,
       signIn,
       signOut,
+      storageError,
     ],
   );
 

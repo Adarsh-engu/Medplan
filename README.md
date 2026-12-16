@@ -127,6 +127,12 @@ faithfulness status and flag reasons, and omits those human-facing artifacts.
 The diagnosis is request metadata; extraction is grounded in the discharge
 summary.
 
+The web dashboard also lets a clinician assign a generated plan to a patient
+account. `GET /api/patients` returns the patient account list and each assigned
+plan's current release state. A flagged plan remains held until its existing
+`/review` sign-off is recorded; the account endpoint exposes no plan artifacts
+before then. Assigned accounts are persisted in `.cache/patient-accounts.jsonl`.
+
 Example request:
 
 ```json
@@ -148,10 +154,11 @@ npm install
 npx expo start
 ```
 
-The app has four local demo accounts and Plan, Timetable, Fridge sheet, and
-Voice tabs. Bundled patients use local sample plans. Clinician-created
-patients call `POST /api/plan`; for a phone demo, run the backend on the same
-Wi-Fi and set the API URL before starting Expo:
+The app has Plan, Timetable, Fridge sheet, and Voice tabs. It loads patient
+accounts from `GET /api/patients` on login and on pull-to-refresh; assigning a
+plan on the web dashboard makes that patient available without rebuilding the
+app. The app is read-only and does not create or approve plans. For a phone
+demo, run the backend on the same Wi-Fi and set the API URL before starting Expo:
 
 ```powershell
 $env:EXPO_PUBLIC_MEDPLAIN_API_URL = 'http://192.168.1.20:8000'

@@ -1,8 +1,16 @@
 import { Redirect, router } from 'expo-router';
-import { Platform, Pressable, SafeAreaView, ScrollView, StyleSheet, Text, View } from 'react-native';
+import { useEffect } from 'react';
+import {
+  Platform,
+  Pressable,
+  RefreshControl,
+  SafeAreaView,
+  ScrollView,
+  StyleSheet,
+  Text,
+  View,
+} from 'react-native';
 
-import { demoAccounts } from '@/demoAccounts';
-import type { DemoAccount } from '@/demoAccounts';
 import { colors } from '@/components/PatientScreen';
 import { fonts, label, sizes, space } from '@/theme';
 import { useSession } from '@/state/SessionContext';
@@ -10,31 +18,31 @@ import { useSession } from '@/state/SessionContext';
 export default function LoginScreen() {
   const {
     currentUser,
+    accounts,
+    accountsLoading,
+    accountsLoaded,
+    accountsError,
+    refreshAccounts,
     signIn,
-    createdPatients,
     patientLanguages,
     localDataLoaded,
     storageError,
   } = useSession();
+  useEffect(() => {
+    void refreshAccounts();
+  }, [refreshAccounts]);
   if (currentUser) {
     return <Redirect href="/(tabs)/plan" />;
   }
-  const accounts: DemoAccount[] = [
-    ...demoAccounts,
-    ...createdPatients.map((patient) => ({
-      id: patient.id,
-      name: patient.name,
-      role: 'patient' as const,
-      dataId: patient.id,
-      language: patient.language,
-      age: patient.age,
-      isCreated: true,
-    })),
-  ];
 
   return (
     <SafeAreaView style={styles.safeArea}>
-      <ScrollView contentContainerStyle={styles.content}>
+      <ScrollView
+        contentContainerStyle={styles.content}
+        refreshControl={
+          <RefreshControl refreshing={accountsLoading} onRefresh={() => void refreshAccounts()} />
+        }
+      >
         <View style={styles.masthead}>
           <View style={styles.mark} />
           <Text style={styles.wordmark}>medplain</Text>
@@ -54,7 +62,7 @@ export default function LoginScreen() {
             <Pressable
               key={account.id}
               accessibilityRole="button"
-              disabled={!localDataLoaded}
+              disabled={!localDataLoaded || !accountsLoaded || accountsLoading}
               onPress={() => {
                 signIn(account);
                 router.replace('/(tabs)/plan');
@@ -62,31 +70,35 @@ export default function LoginScreen() {
               style={({ pressed }) => [
                 styles.account,
                 index > 0 && styles.accountDivided,
-                !localDataLoaded && styles.disabled,
+                (!localDataLoaded || !accountsLoaded || accountsLoading) && styles.disabled,
                 pressed && styles.pressed,
               ]}
             >
               <View style={styles.accountCopy}>
                 <Text style={styles.accountName}>{account.name}</Text>
                 <Text style={styles.accountRole}>
-                  {account.role === 'patient' ? 'Patient' : 'Clinician'}
-                  {' · '}
                   {(patientLanguages[account.dataId] ?? account.language) === 'te'
                     ? 'తెలుగు'
                     : 'English'}
                   {account.age ? ` · age ${account.age}` : ''}
                 </Text>
               </View>
-              <Text style={styles.role}>{account.role === 'clinician' ? 'STAFF' : 'OPEN'}</Text>
+              <Text style={styles.role}>PATIENT</Text>
             </Pressable>
           ))}
+          {accountsLoaded && accounts.length === 0 ? (
+            <Text style={styles.emptyAccounts}>
+              No patient accounts yet. Assign a generated plan from the web dashboard.
+            </Text>
+          ) : null}
         </View>
 
         <Text style={styles.note}>
-          {localDataLoaded
-            ? 'Demo sign-in is local. No password and no server account is used.'
-            : 'Loading local patients and language choices…'}
+          {!accountsLoaded || accountsLoading
+            ? 'Loading patient accounts from the MedPlan server…'
+            : 'Patient accounts are provided by the MedPlan server.'}
         </Text>
+        {accountsError ? <Text style={styles.error}>{accountsError}</Text> : null}
         {storageError ? <Text style={styles.error}>{storageError}</Text> : null}
       </ScrollView>
     </SafeAreaView>
@@ -151,6 +163,13 @@ const styles = StyleSheet.create({
     borderColor: colors.rule,
     borderRadius: 2,
     backgroundColor: colors.surface,
+  },
+  emptyAccounts: {
+    padding: space.x4,
+    color: colors.muted,
+    fontFamily: fonts.sans,
+    fontSize: sizes.small,
+    lineHeight: 20,
   },
   account: {
     minHeight: 68,

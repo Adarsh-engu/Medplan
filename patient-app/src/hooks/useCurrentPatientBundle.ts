@@ -1,9 +1,8 @@
 import { useMemo } from 'react';
 
 import { resolvePatientBundle } from '@/data/plans';
-import type { PlanGeneration } from '@/planApi';
 import { useSession } from '@/state/SessionContext';
-import type { PatientLanguage } from '@/demoAccounts';
+import type { PatientLanguage, PlanGeneration } from '@/demoAccounts';
 import type { PatientBundle } from '@/types/carePlan';
 
 function generatedBundle(
@@ -46,46 +45,39 @@ function generatedBundle(
 }
 
 export function useCurrentPatientBundle() {
-  const { currentPatientId, createdPatients, serverPlans } = useSession();
+  const { currentPatientId, accounts } = useSession();
   return useMemo((): PatientBundle | undefined => {
     if (!currentPatientId) return undefined;
-    const patient = createdPatients.find((item) => item.id === currentPatientId);
-    const plan = serverPlans[currentPatientId] ?? patient?.generation;
+    const account = accounts.find((item) => item.dataId === currentPatientId);
+    if (!account) return undefined;
+    const base = resolvePatientBundle(currentPatientId);
+    const plan = account.generation;
     if (plan?.status === 'ready') {
-      const base = patient
-        ? undefined
-        : resolvePatientBundle(currentPatientId, []);
       return generatedBundle(
         currentPatientId,
-        patient?.language ?? base?.language ?? 'en',
-        patient?.diagnosis ?? base?.diagnosisSummary.text ?? '',
-        patient?.dischargeSummary ?? base?.sourceText ?? '',
+        account.language,
+        account.diagnosis ?? base?.diagnosisSummary.text ?? account.name,
+        base?.sourceText ?? '',
         plan,
       );
     }
-    if (!patient) {
-      const base = currentPatientId === 'patient-a' || currentPatientId === 'patient-b'
-        ? resolvePatientBundle(currentPatientId, [])
-        : undefined;
-      if (base && plan?.status === 'failed') {
-        return {
-          ...base,
-          review: {
-            verified: false,
-            flags: plan.flags?.length ? plan.flags : [plan.message],
-            reviewer: null,
-            timestamp: null,
-          },
-        };
-      }
-      return base;
+    if (base && plan?.status === 'failed') {
+      return {
+        ...base,
+        review: {
+          verified: false,
+          flags: plan.flags?.length ? plan.flags : [plan.message],
+          reviewer: null,
+          timestamp: null,
+        },
+      };
     }
-    return undefined;
-  }, [createdPatients, currentPatientId, serverPlans]);
+    return base;
+  }, [accounts, currentPatientId]);
 }
 
 export function useCurrentPatientLanguage(): PatientLanguage {
-  const { currentPatientId, createdPatients, patientLanguages } = useSession();
+  const { currentPatientId, accounts, patientLanguages } = useSession();
   if (!currentPatientId) {
     return 'en';
   }
@@ -93,9 +85,7 @@ export function useCurrentPatientLanguage(): PatientLanguage {
   if (savedLanguage) {
     return savedLanguage;
   }
-  const createdPatient = createdPatients.find((patient) => patient.id === currentPatientId);
-  if (createdPatient) {
-    return createdPatient.language;
-  }
-  return resolvePatientBundle(currentPatientId, [])?.language ?? 'en';
+  return accounts.find((account) => account.dataId === currentPatientId)?.language
+    ?? resolvePatientBundle(currentPatientId)?.language
+    ?? 'en';
 }

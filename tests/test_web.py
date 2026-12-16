@@ -37,6 +37,20 @@ def _panel(title: str, lang: str, body: str) -> Panel:
     )
 
 
+def _plan_json(source_text: str = "Patient: synthetic") -> str:
+    plan = CarePlan.model_validate(
+        {
+            "diagnosis_summary": {"text": "synthetic", "source_quote": "synthetic"},
+            "medications": [],
+            "warnings": [],
+            "follow_ups": [],
+            "lifestyle_advice": [],
+        },
+        context={"source_text": source_text},
+    )
+    return plan.model_dump_json()
+
+
 def _result(verified: bool = True) -> RunResult:
     return RunResult(
         verdict="VERIFIED" if verified else "FLAGGED",
@@ -46,7 +60,7 @@ def _result(verified: bool = True) -> RunResult:
             _panel("English", "en", "Your medicines\n- Metformin: Take 500 mg twice daily."),
             _panel("Telugu", "te", "మీ మందులు\n- Metformin 500 mg: రోజుకు రెండు సార్లు తీసుకోండి."),
         ],
-        plan_json='{"medications": []}',
+        plan_json=_plan_json(),
     )
 
 
@@ -77,6 +91,127 @@ def test_run_renders_english_and_telugu(monkeypatch):
     assert COVERAGE in response.text
     assert 'download="medplain-fridge-sheet.pdf"' in response.text
     assert "Download the one-page fridge sheet (PDF)" in response.text
+
+
+def test_patient_name_is_parsed_from_summary_header():
+    assert (
+        web._patient_name_from_text("Discharge summary\nPatient: Maya Rao | age 48")
+        == "Maya Rao"
+    )
+    assert web._patient_name_from_text("Discharge summary\nDiagnosis: diabetes") is None
+    assert web._summary_id_from_text("summary one") != web._summary_id_from_text("summary two")
+    assert web._summary_id_from_text("H2S-EXAMPLE\nsynthetic") == "H2S-EXAMPLE"
+
+
+def test_assigning_a_verified_run_creates_a_server_patient_account(
+    tmp_path: Path,
+    monkeypatch,
+):
+    result = _result()
+    result.english_plan = "Take the medicine as directed."
+    result.telugu_plan = "మందును సూచించినట్లు తీసుకోండి."
+    result.fridge_sheet_data_uri = "data:application/pdf;base64,JVBERi0xLjQ="
+    monkeypatch.setattr(web, "run_pipeline", lambda source_text, translate: result)
+    monkeypatch.setattr(web, "PATIENT_ACCOUNTS_PATH", tmp_path / "patient-accounts.jsonl")
+    web._ASSIGNABLE_WEB_RUNS.clear()
+    client = TestClient(app)
+    source = "Hospital discharge\nPatient: Maya Rao | age 48\nsynthetic summary"
+
+    generated = _post(client, summary=source)
+
+    assert generated.status_code == 200
+    assert "Assign patient" in generated.text
+    assert 'value="Maya Rao"' in generated.text
+    assignment = client.post(
+        "/assign",
+        data={
+            "assignment_token": result.assignment_token,
+            "patient_name": "Maya Rao",
+        },
+    )
+    assert assignment.status_code == 200
+    assert "Maya Rao can now sign in" in assignment.text
+
+    response = client.get("/api/patients")
+    assert response.status_code == 200
+    account = next(
+        patient
+        for patient in response.json()["patients"]
+        if patient["dataId"].startswith("patient-created-")
+    )
+    assert account["name"] == "Maya Rao"
+    assert account["generation"]["status"] == "ready"
+    assert account["generation"]["english"] == result.english_plan
+    assert "source_text" not in account
+    web._ASSIGNABLE_WEB_RUNS.clear()
+
+
+def test_flagged_assignment_stays_held_until_web_review_signoff(
+    tmp_path: Path,
+    monkeypatch,
+):
+    result = _result(verified=False)
+    result.review_required = True
+    result.review_flags = ["Unused safety instruction: Stop taking aspirin."]
+    result.review_token = "flagged-assignment-review-token"
+    result.english_plan = "Hidden English plan."
+    result.telugu_plan = "తెలుగు రహస్య ప్రణాళిక."
+    monkeypatch.setattr(web, "run_pipeline", lambda source_text, translate: result)
+    monkeypatch.setattr(web, "PATIENT_ACCOUNTS_PATH", tmp_path / "patient-accounts.jsonl")
+    review_path = tmp_path / "reviews.jsonl"
+    pending_path = tmp_path / "pending.jsonl"
+    monkeypatch.setattr(review, "REVIEW_LOG_PATH", review_path)
+    monkeypatch.setattr(review, "PENDING_REVIEW_PATH", pending_path)
+    monkeypatch.setattr(web, "build_fridge_sheet_pdf", lambda *args, **kwargs: b"%PDF-1.4")
+    web._ASSIGNABLE_WEB_RUNS.clear()
+    web._PENDING_WEB_RUNS.clear()
+    client = TestClient(app)
+    source = "Hospital discharge\nPatient: Nia Rao\nsynthetic summary"
+
+    generated = _post(client, summary=source)
+    assert "Human review required before download" in generated.text
+    pending = web._ASSIGNABLE_WEB_RUNS[result.assignment_token]
+    web._PENDING_WEB_RUNS[result.review_token] = pending
+    assigned = client.post(
+        "/assign",
+        data={
+            "assignment_token": result.assignment_token,
+            "patient_name": "Nia Rao",
+        },
+    )
+    assert assigned.status_code == 200
+
+    held_account = next(
+        patient
+        for patient in client.get("/api/patients").json()["patients"]
+        if patient["dataId"].startswith("patient-created-")
+    )
+    assert held_account["generation"]["status"] == "failed"
+    assert held_account["generation"]["flags"] == result.review_flags
+    assert "english" not in held_account["generation"]
+    assert "telugu" not in held_account["generation"]
+    assert "pdf" not in held_account["generation"]
+
+    reviewed = client.post(
+        "/review",
+        data={
+            "review_token": result.review_token,
+            "reviewer": "Clinician Example",
+            "note": "Checked the stop instruction against the summary.",
+        },
+    )
+    assert reviewed.status_code == 200
+    released_account = next(
+        patient
+        for patient in client.get("/api/patients").json()["patients"]
+        if patient["dataId"].startswith("patient-created-")
+    )
+    assert released_account["generation"]["status"] == "ready"
+    assert released_account["generation"]["english"] == result.english_plan
+    assert released_account["generation"]["pdf"].startswith("data:application/pdf;base64,JVBER")
+
+    web._ASSIGNABLE_WEB_RUNS.clear()
+    web._PENDING_WEB_RUNS.clear()
 
 
 def test_clinical_history_disclosure_remains_expandable(monkeypatch):

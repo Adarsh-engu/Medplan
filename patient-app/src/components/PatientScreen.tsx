@@ -1,4 +1,4 @@
-import { useEffect, useState, type PropsWithChildren } from 'react';
+import { useState, type PropsWithChildren } from 'react';
 import {
   Platform,
   Pressable,
@@ -24,78 +24,40 @@ interface PatientScreenProps extends PropsWithChildren {
   eyebrow?: string;
 }
 
-// The API does not stream stage events. This rotating label describes the workflow,
-// not a server acknowledgement that a stage has completed.
-const GENERATION_STAGES = [
-  'Reading the summary', 'Grounding the plan', 'Translating', 'Checking against the source',
-] as const;
-const PROGRESS_INTERVAL_MS = 4_000;
-
-function GenerationProgress() {
-  const [stage, setStage] = useState(0);
-  useEffect(() => {
-    const timer = setInterval(() => {
-      setStage((old) => Math.min(old + 1, GENERATION_STAGES.length - 1));
-    }, PROGRESS_INTERVAL_MS);
-    return () => clearInterval(timer);
-  }, []);
-  return (
-    <View style={styles.progress}>
-      <Text style={styles.progressLabel}>RUN IN PROGRESS</Text>
-      <Text accessibilityLiveRegion="polite" style={styles.progressText}>
-        Step {stage + 1} of {GENERATION_STAGES.length}, estimated: {GENERATION_STAGES[stage]}.
-      </Text>
-      <Text style={styles.progressNote}>
-        The server returns the whole plan at the end. This screen does not stream.
-      </Text>
-    </View>
-  );
-}
-
 export function PatientScreen({ title, subtitle, eyebrow, children }: PatientScreenProps) {
   const {
     currentUser,
     currentPatientId,
-    createdPatients,
-    serverPlans,
+    accounts,
     patientLanguages,
     setPatientLanguage,
+    accountsError,
+    refreshAccounts,
     storageError,
-    requestPatientPlan,
-    generatingPatients,
   } = useSession();
   const [refreshing, setRefreshing] = useState(false);
   const [refreshError, setRefreshError] = useState('');
-  const createdPatient = createdPatients.find((patient) => patient.id === currentPatientId);
-  const staticBundle = currentPatientId && !createdPatient
-    ? resolvePatientBundle(currentPatientId, [])
-    : undefined;
-  const currentPlan = currentPatientId
-    ? serverPlans[currentPatientId] ?? createdPatient?.generation
-    : undefined;
-  const planHeld = createdPatient
-    ? currentPlan?.status !== 'ready'
-    : currentPlan
-      ? currentPlan.status !== 'ready'
-      : Boolean(staticBundle && !staticBundle.review.verified);
+  const account = accounts.find((patient) => patient.dataId === currentPatientId);
+  const staticBundle = currentPatientId ? resolvePatientBundle(currentPatientId) : undefined;
+  const planHeld = account
+    ? account.generation
+      ? account.generation.status !== 'ready'
+      : staticBundle
+        ? !staticBundle.review.verified
+        : true
+    : false;
   const selectedLanguage = currentPatientId
     ? patientLanguages[currentPatientId] ??
-      createdPatient?.language ??
-      resolvePatientBundle(currentPatientId, createdPatients)?.language ??
+      account?.language ??
+      staticBundle?.language ??
       'en'
     : 'en';
   const refreshHeldPlan = async () => {
-    const diagnosis = createdPatient?.diagnosis ?? staticBundle?.diagnosisSummary.text;
-    const dischargeSummary = createdPatient?.dischargeSummary ?? staticBundle?.sourceText;
-    if (!currentPatientId || !planHeld || !diagnosis || !dischargeSummary) return;
+    if (!planHeld) return;
     setRefreshing(true);
     setRefreshError('');
     try {
-      await requestPatientPlan(currentPatientId, {
-        language: selectedLanguage,
-        diagnosis,
-        dischargeSummary,
-      });
+      await refreshAccounts();
     } catch (error) {
       setRefreshError(`Could not check the plan status: ${error instanceof Error ? error.message : String(error)}`);
     } finally {
@@ -113,10 +75,7 @@ export function PatientScreen({ title, subtitle, eyebrow, children }: PatientScr
       >
         <View style={styles.heading}>
           <Text style={styles.eyebrow}>
-            {eyebrow ??
-              (createdPatient
-                ? `${createdPatient.name} · age ${createdPatient.age}`
-                : currentUser?.name ?? 'Patient demo')}
+            {eyebrow ?? account?.name ?? currentUser?.name ?? 'Patient demo'}
           </Text>
           <Text style={styles.title}>{title}</Text>
           {subtitle ? <Text style={styles.subtitle}>{subtitle}</Text> : null}
@@ -147,19 +106,18 @@ export function PatientScreen({ title, subtitle, eyebrow, children }: PatientScr
           ) : null}
         </View>
         {storageError ? <Text style={styles.storageError}>{storageError}</Text> : null}
+        {accountsError ? <Text style={styles.storageError}>{accountsError}</Text> : null}
         {refreshError ? <Text style={styles.storageError}>{refreshError}</Text> : null}
-        {createdPatient && generatingPatients[createdPatient.id] ? <GenerationProgress /> : null}
-        {createdPatient && !generatingPatients[createdPatient.id]
-          && currentPlan?.status !== 'ready' ? (
+        {account && planHeld && !staticBundle ? (
           <Card>
             <SectionTitle>Plan held</SectionTitle>
             <Text style={textStyles.body}>
-              {currentPlan?.status === 'failed'
-                ? currentPlan.message
+              {account.generation?.status === 'failed'
+                ? account.generation.message
                 : 'No verified plan has been returned by the server.'}
             </Text>
-            {currentPlan?.status === 'failed'
-              ? currentPlan.flags?.map((flag, index) => (
+            {account.generation?.status === 'failed'
+              ? account.generation.flags?.map((flag, index) => (
                 <Text key={`${index}-${flag}`} style={textStyles.muted}>• {flag}</Text>
               )) : null}
             <Text style={textStyles.muted}>Pull down to check the plan status again.</Text>
@@ -195,14 +153,8 @@ export function PlanHeld({
   bundle,
   children,
 }: PropsWithChildren<{ bundle: PatientBundle }>) {
-  const { serverPlans } = useSession();
-  const serverPlan = serverPlans[bundle.id];
-  if (serverPlan?.status === 'ready' || (!serverPlan && bundle.review.verified)) {
-    return null;
-  }
-  const flags = serverPlan?.status === 'failed'
-    ? serverPlan.flags?.length ? serverPlan.flags : [serverPlan.message]
-    : bundle.review.flags;
+  if (bundle.review.verified) return null;
+  const flags = bundle.review.flags;
 
   return (
     <PatientScreen title="Plan held" subtitle="Not shown until the server returns a verified plan">
@@ -396,31 +348,5 @@ const styles = StyleSheet.create({
     fontFamily: fonts.mono,
     fontSize: sizes.micro,
     lineHeight: 24,
-  },
-  progress: {
-    gap: space.x1,
-    padding: space.x4,
-    borderWidth: 1,
-    borderColor: colors.pendingLine,
-    borderLeftWidth: 4,
-    borderLeftColor: colors.pending,
-    borderRadius: 2,
-    backgroundColor: colors.pendingSoft,
-  },
-  progressLabel: {
-    ...label,
-    color: colors.pending,
-  },
-  progressText: {
-    color: colors.ink,
-    fontFamily: fonts.serif,
-    fontSize: sizes.reading,
-    lineHeight: 24,
-  },
-  progressNote: {
-    color: colors.muted,
-    fontFamily: fonts.sans,
-    fontSize: 12,
-    lineHeight: 18,
   },
 });

@@ -3,6 +3,24 @@
    labelled as an estimate in the page; nothing here pretends to be a live feed. */
 
 (function () {
+  var assignmentDialog = document.getElementById("assignment-dialog");
+  var openAssignment = document.getElementById("open-assignment");
+  var closeAssignment = document.getElementById("close-assignment");
+  if (assignmentDialog && openAssignment) {
+    openAssignment.addEventListener("click", function () {
+      assignmentDialog.showModal();
+      var name = document.getElementById("patient-name");
+      if (name) {
+        name.focus();
+      }
+    });
+    if (closeAssignment) {
+      closeAssignment.addEventListener("click", function () {
+        assignmentDialog.close();
+      });
+    }
+  }
+
   var form = document.getElementById("run-form");
   var sheet = document.getElementById("run-sheet");
   if (!form || !sheet) {
@@ -111,7 +129,7 @@
       form.removeAttribute("data-running");
       if (button) {
         button.disabled = false;
-        button.textContent = "Build the care plan";
+        button.textContent = "Generate plan";
         button.removeAttribute("aria-busy");
       }
       if (intake) {

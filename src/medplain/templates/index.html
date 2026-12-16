@@ -68,6 +68,46 @@
         {% elif state == 'hold' %}
         <div><dt>Unresolved claims</dt><dd>{{ result.review_flags|length }}</dd></div>
         {% endif %}
+        {% if result.assignment_token and not result.assigned_patient %}
+        <section class="assignment" aria-label="Assign generated plan">
+          <div>
+            <p class="what">Patient account</p>
+            <p class="who">Assign this generated plan to an account. If flagged, it remains held until the existing review is completed.</p>
+          </div>
+          <button class="btn" id="open-assignment" type="button">Assign patient</button>
+        </section>
+        <dialog class="assignment-dialog" id="assignment-dialog" aria-labelledby="assignment-title">
+          <form method="post" action="/assign">
+            <input type="hidden" name="assignment_token" value="{{ result.assignment_token }}">
+            <p class="label">New patient account</p>
+            <h2 id="assignment-title">Assign patient</h2>
+            <div class="field">
+              <label for="patient-name">Patient name</label>
+              <input
+                id="patient-name"
+                name="patient_name"
+                type="text"
+                required
+                maxlength="200"
+                autocomplete="name"
+                value="{{ result.patient_name }}"
+              >
+            </div>
+            <div class="assignment-dialog__actions">
+              <button class="btn btn--quiet" id="close-assignment" type="button">Cancel</button>
+              <button class="btn" type="submit">Assign patient</button>
+            </div>
+          </form>
+        </dialog>
+        {% elif result.assigned_patient %}
+        <section class="assignment assignment--done" role="status">
+          <div>
+            <p class="what">Patient account created</p>
+            <p class="who">{{ result.assigned_patient }} can now sign in from the patient app.</p>
+          </div>
+        </section>
+        {% endif %}
+
         {% if result.panels %}<div><dt>Languages</dt><dd>{{ result.panels|length }}</dd></div>{% endif %}
         {% if result.backend %}<div><dt>Model</dt><dd>{{ result.backend }}</dd></div>{% endif %}
         {% if result.summary_id %}<div><dt>Summary</dt><dd>{{ result.summary_id }}</dd></div>{% endif %}
@@ -245,7 +285,7 @@
         </div>
       </div>
       <div class="actions">
-        <button class="btn" id="go" type="submit">Build the care plan</button>
+        <button class="btn" id="go" type="submit">Generate plan</button>
         <p class="help">A cold run takes 20 seconds to over a minute. The page shows each stage while it works.</p>
       </div>
     </form>

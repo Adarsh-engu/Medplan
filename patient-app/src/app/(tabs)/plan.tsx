@@ -1,5 +1,4 @@
-import { Pressable, StyleSheet, Text, View } from 'react-native';
-import { router } from 'expo-router';
+import { StyleSheet, Text, View } from 'react-native';
 
 import {
   Card,
@@ -9,81 +8,42 @@ import {
   SectionTitle,
   textStyles,
 } from '@/components/PatientScreen';
-import { demoAccounts } from '@/demoAccounts';
 import { useSession } from '@/state/SessionContext';
 import {
   useCurrentPatientBundle,
   useCurrentPatientLanguage,
 } from '@/hooks/useCurrentPatientBundle';
 import { planTextInLanguage } from '@/hooks/planLanguage';
-import { fonts, label, sizes, space } from '@/theme';
+import { label, sizes, space } from '@/theme';
 
 export default function PlanScreen() {
-  const { currentUser, currentPatientId, createdPatients, serverPlans } = useSession();
+  const { accounts, currentPatientId } = useSession();
   const bundle = useCurrentPatientBundle();
   const selectedLanguage = useCurrentPatientLanguage();
+  const account = accounts.find((patient) => patient.dataId === currentPatientId);
+
   if (!bundle) {
     return (
       <PatientScreen title="Plan">
         <Card>
-          {currentUser?.role === 'clinician' ? (
-            <Pressable accessibilityRole="button" onPress={() => router.push('/new-patient')}>
-              <Text style={textStyles.action}>+ New patient</Text>
-            </Pressable>
-          ) : null}
+          <Text style={textStyles.body}>No verified plan is available for this account.</Text>
         </Card>
       </PatientScreen>
     );
   }
   if (!bundle.review.verified) {
-    return (
-      <PlanHeld bundle={bundle}>
-        {currentUser?.role === 'clinician' ? (
-          <Pressable
-            accessibilityRole="button"
-            onPress={() => router.push('/new-patient')}
-            style={({ pressed }) => [styles.secondary, pressed && styles.pressed]}
-          >
-            <Text style={styles.secondaryText}>+ New patient</Text>
-          </Pressable>
-        ) : null}
-      </PlanHeld>
-    );
+    return <PlanHeld bundle={bundle} />;
   }
 
-  const isClinician = currentUser?.role === 'clinician';
-  const patientName = createdPatients.find((patient) => patient.id === bundle.id)?.name
-    ?? demoAccounts.find((account) => account.role === 'patient' && account.dataId === bundle.id)
-      ?.name.split(' · ')[0]
-    ?? 'This patient';
-  const heading = isClinician
-    ? patientName
-    : selectedLanguage === 'te' ? 'మీ ప్రణాళిక' : 'Your plan';
-  const subheading = isClinician
-    ? 'Discharge care plan'
-    : selectedLanguage === 'te'
-      ? 'డిశ్చార్జ్ తర్వాత మీ సంరక్షణ ప్రణాళిక'
-      : 'Your discharge care plan';
-  const showGeneratedPlan = serverPlans[bundle.id]?.status === 'ready'
-    || createdPatients.some((patient) => patient.id === currentPatientId);
+  const heading = selectedLanguage === 'te' ? 'మీ ప్రణాళిక' : 'Your plan';
+  const subheading = selectedLanguage === 'te'
+    ? 'డిశ్చార్జ్ తర్వాత మీ సంరక్షణ ప్రణాళిక'
+    : 'Your discharge care plan';
   const localizedPlan = planTextInLanguage(bundle, selectedLanguage);
+  const showGeneratedPlan = account?.generation?.status === 'ready';
 
   return (
-    <PatientScreen
-      eyebrow={isClinician ? currentUser?.name ?? 'Clinician' : undefined}
-      title={heading}
-      subtitle={subheading}
-    >
-      {currentUser?.role === 'clinician' ? (
-        <Pressable
-          accessibilityRole="button"
-          onPress={() => router.push('/new-patient')}
-          style={({ pressed }) => [styles.secondary, pressed && styles.pressed]}
-        >
-          <Text style={styles.secondaryText}>+ New patient</Text>
-        </Pressable>
-      ) : null}
-
+    <PatientScreen title={heading} subtitle={subheading}>
       {selectedLanguage === 'te' || showGeneratedPlan ? (
         <Card>
           {localizedPlan ? (
@@ -211,24 +171,6 @@ const styles = StyleSheet.create({
     color: colors.ink,
     fontSize: sizes.reading,
     lineHeight: 30,
-  },
-  pressed: {
-    opacity: 0.85,
-  },
-  secondary: {
-    alignSelf: 'flex-start',
-    paddingHorizontal: space.x3,
-    paddingVertical: space.x2,
-    borderWidth: 1,
-    borderColor: colors.accentLine,
-    borderRadius: 2,
-    backgroundColor: colors.surface,
-  },
-  secondaryText: {
-    color: colors.accent,
-    fontFamily: fonts.sans,
-    fontSize: sizes.small,
-    fontWeight: '600',
   },
   warningCard: {
     gap: space.x2,

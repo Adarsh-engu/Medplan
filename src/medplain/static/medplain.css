@@ -473,6 +473,48 @@ input[type="file"] {
   padding-top: 3px;
 }
 
+.assignment {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: var(--s4);
+  border: 1px solid var(--accent-line);
+  border-left: 3px solid var(--accent);
+  background: var(--surface);
+  padding: var(--s4) var(--s5);
+  margin: var(--s4) 0 0;
+}
+.assignment .what, .assignment .who { margin: 0; }
+.assignment .what {
+  font-family: var(--serif);
+  font-size: var(--t-lg);
+  font-weight: 600;
+}
+.assignment .who { color: var(--ink-3); font-size: var(--t-sm); }
+.assignment--done { background: var(--accent-soft); }
+.assignment-dialog {
+  width: min(540px, calc(100% - 32px));
+  border: 1px solid var(--rule-strong);
+  border-top: 3px solid var(--accent);
+  padding: 0;
+  color: var(--ink);
+  background: var(--paper);
+}
+.assignment-dialog::backdrop { background: rgba(22, 33, 30, 0.58); }
+.assignment-dialog form { display: grid; gap: var(--s4); padding: var(--s5); }
+.assignment-dialog h2 {
+  margin: 0;
+  font-family: var(--serif);
+  font-size: var(--t-2xl);
+  line-height: 1.15;
+}
+.assignment-dialog__actions {
+  display: flex;
+  justify-content: flex-end;
+  gap: var(--s3);
+  flex-wrap: wrap;
+}
+
 /* ---------- review record, the gate opening ---------- */
 
 .review-record {
