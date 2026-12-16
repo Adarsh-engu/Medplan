@@ -119,7 +119,9 @@ def render_telugu(
                 sections.append(f"- {medication.source_quote}")
             elif components:
                 medicine_details = f"{name} {dose}" if dose else name
-                instructions = ", ".join(component.text for component in components)
+                instructions = ", ".join(
+                    component.text.strip().rstrip(".,;:").strip() for component in components
+                )
                 closing_verb = "తీసుకోండి." if index % 2 == 0 else "వాడండి."
                 sections.append(f"- {medicine_details}{purpose}: {instructions} {closing_verb}")
             else:

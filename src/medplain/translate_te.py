@@ -33,6 +33,14 @@ Keep all digits exactly as Arabic digits (0-9): never spell them out in Telugu, 
 to words, omit them, or change their formatting. Keep every medicine name and doctor name
 exactly as written. Do not add, remove, or soften anything. If a warning says to seek urgent
 care, say it just as strongly.
+Spell every Telugu word correctly and in full. Use standard Telugu orthography and check
+each word letter by letter before you answer; a word with a missing, extra or swapped
+letter is a wrong answer. Never write an English unit of time inside a Telugu
+sentence. A duration must read like "3 రోజులు", never "3 days": the number stays a
+Western digit and the unit is the Telugu word for it. The same holds for weeks and hours.
+Never leave a stray or doubled punctuation mark where two translated parts meet.
+For comfort or tolerance advice, use the ordinary Telugu a patient would say, such as
+"మీకు వీలైనంత వరకు" for "as much as you can", instead of a literal English clause.
 Output only Telugu text and protected tokens.
 """
 _BATCH_SYSTEM_PROMPT = """Translate each item into simple everyday spoken Telugu (వ్యవహారిక భాష)
@@ -51,14 +59,23 @@ patient on a written handout. Say what a Telugu-speaking patient would naturally
 their own body and their own care; do not render the English word for word, and do not
 carry English sentence structure or idiom into the Telugu.
 Do not add, remove, or soften anything. If a warning says to seek urgent care, say it just as
-strongly. Return only a JSON array of translated strings, with exactly the same length and order
+strongly.
+Spell every Telugu word correctly and in full. Use standard Telugu orthography and check
+each word letter by letter before you answer; a word with a missing, extra or swapped
+letter is a wrong answer. Never write an English unit of time inside a Telugu
+sentence. A duration must read like "3 రోజులు", never "3 days": the number stays a
+Western digit and the unit is the Telugu word for it. The same holds for weeks and hours.
+Never leave a stray or doubled punctuation mark where two translated parts meet.
+For comfort or tolerance advice, use the ordinary Telugu a patient would say, such as
+"మీకు వీలైనంత వరకు" for "as much as you can", instead of a literal English clause.
+Return only a JSON array of translated strings, with exactly the same length and order
 as the input. No markdown or explanation.
 """
 
 TRANSLATION_CACHE_DIR = Path(__file__).resolve().parents[2] / ".cache" / "translate"
 
 TRANSLATION_LANGUAGE = "te"
-_TRANSLATION_PROMPT_VERSION = "spoken-direct-v3"
+_TRANSLATION_PROMPT_VERSION = "spoken-direct-v7"
 _BATCH_PROMPT = "Translate each JSON array item in order:\n"
 
 _DIGITS = re.compile(r"\d+")
@@ -105,10 +122,6 @@ _PROTECTED_UNITS = re.compile(
 )
 _DOCTOR_NAME = re.compile(r"\bDr\.?\s+[A-Z][A-Za-z'-]*", re.IGNORECASE)
 _DATE = re.compile(r"\b\d{1,4}(?:[/-]\d{1,2}){1,2}\b")
-_DURATION_ONLY = re.compile(
-    r"\s*x?\s*\d+(?:\s*/\s*\d+)?\s*(?:wks?|weeks?|days?|d|mos?|months?)?\s*",
-    re.IGNORECASE,
-)
 _PROTECTED_TOKEN = re.compile(r"⟦KEEP_[A-Z]+⟧")
 _TELUGU_NUMBER_WORDS = {
     "ఒకటి": 1,
@@ -296,9 +309,11 @@ def _needs_translation(
     source_text: str,
     protected_terms: set[str] | frozenset[str] = frozenset(),
 ) -> bool:
-    """Return whether any source prose remains after removing protected and numeric text."""
-    if _DURATION_ONLY.fullmatch(source_text):
-        return False
+    """Return whether any source prose remains after removing protected and numeric text.
+
+    A duration like "3 days" is prose: the unit still has to be written in Telugu,
+    so it is sent to the model like any other phrase instead of being passed through.
+    """
     masked_source, _ = _mask_protected_terms(source_text, protected_terms)
     remaining = _PROTECTED_TOKEN.sub(" ", masked_source)
     remaining = re.sub(r"[\d\W_]+", " ", remaining)

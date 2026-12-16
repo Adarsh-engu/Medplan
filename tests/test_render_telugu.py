@@ -421,3 +421,42 @@ def test_english_output_ignores_wound_care_section():
     # Telugu must not change the English text.
     text = render_english(wound_care_plan())
     assert "wound care" not in text.casefold()
+
+
+def test_telugu_medicine_line_has_no_doubled_punctuation():
+    plan = CarePlan.model_validate(
+        {
+            "diagnosis_summary": {
+                "text": "Acute pain.",
+                "source_quote": "Acute pain.",
+            },
+            "medications": [
+                {
+                    "name": "Paracetamol",
+                    "dose": "500 mg",
+                    "frequency": "every 8 hours",
+                    "duration_text": "3 days",
+                    "source_quote": "- Paracetamol 500 mg by mouth every 8 hours for 3 days.",
+                }
+            ],
+            "warnings": [],
+            "follow_ups": [],
+            "lifestyle_advice": [],
+        },
+        context={
+            "source_text": (
+                "Acute pain. - Paracetamol 500 mg by mouth every 8 hours for 3 days."
+            )
+        },
+    )
+    translations = {
+        "medication_frequency:0": TranslationResult(
+            "ప్రతి 8 గంటలకు ఒకసారి వేసుకోండి.",
+            False,
+            False,
+        ),
+        "medication_duration:0": TranslationResult("3 రోజులు", False, False),
+    }
+    rendered = render_telugu(plan, translations)
+    assert "., " not in rendered
+    assert ", 3 రోజులు" in rendered
