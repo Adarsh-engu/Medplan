@@ -1,9 +1,10 @@
 import { Redirect, Tabs, router } from 'expo-router';
-import { Pressable, StyleSheet, Text } from 'react-native';
+import { Platform, Pressable, StyleSheet, Text } from 'react-native';
 
 import { colors } from '@/components/PatientScreen';
 import { useCurrentPatientLanguage } from '@/hooks/useCurrentPatientBundle';
 import { useSession } from '@/state/SessionContext';
+import { fonts, label } from '@/theme';
 
 export default function TabLayout() {
   const { currentUser, signOut } = useSession();
@@ -20,11 +21,37 @@ export default function TabLayout() {
   return (
     <Tabs
       screenOptions={{
-        headerStyle: { backgroundColor: colors.background },
-        headerTitleStyle: { color: colors.ink, fontWeight: '700' },
+        headerStyle: {
+          backgroundColor: colors.paper,
+          borderBottomColor: colors.rule,
+          borderBottomWidth: 1,
+        },
+        headerTitleStyle: {
+          color: colors.ink,
+          fontFamily: fonts.serif,
+          fontSize: 17,
+          fontWeight: Platform.OS === 'android' ? '700' : '600',
+        },
+        headerShadowVisible: false,
         tabBarActiveTintColor: colors.accent,
         tabBarInactiveTintColor: colors.muted,
-        tabBarStyle: { backgroundColor: colors.surface },
+        tabBarStyle: {
+          backgroundColor: colors.surface,
+          borderTopColor: colors.rule,
+          borderTopWidth: 1,
+          height: 52,
+          paddingTop: 8,
+          paddingBottom: 8,
+        },
+        tabBarIconStyle: { display: 'none' },
+        tabBarLabelPosition: 'beside-icon',
+        tabBarLabelStyle: {
+          fontFamily: fonts.sans,
+          fontSize: 12,
+          fontWeight: '600',
+          letterSpacing: 0.2,
+          marginBottom: 8,
+        },
         headerRight: () => (
           <Pressable accessibilityRole="button" onPress={logOut} style={styles.accountButton}>
             <Text style={styles.accountText}>Switch account</Text>
@@ -66,12 +93,11 @@ export default function TabLayout() {
 
 const styles = StyleSheet.create({
   accountButton: {
-    paddingHorizontal: 14,
+    paddingHorizontal: 16,
     paddingVertical: 8,
   },
   accountText: {
+    ...label,
     color: colors.accent,
-    fontSize: 13,
-    fontWeight: '600',
   },
 });

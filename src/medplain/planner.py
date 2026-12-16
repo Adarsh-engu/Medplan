@@ -307,40 +307,10 @@ _PAIN_ADVICE_CUE = re.compile(
     r"analgesics?|painkillers?)\b",
     re.I,
 )
-_DIAGNOSIS_CONSULTATION_CONTEXT = re.compile(
-    r"\b(?:diagnos(?:is|es)|consult(?:ation|s)|comorbidit(?:y|ies))\b",
-    re.I,
-)
 _CLINICAL_HISTORY_HEADING = re.compile(
     r"\b(?:admission|diagnosis|history|hospital\s+course|operative|presenting\s+complaints?|"
     r"procedure|investigation|consultation)\b",
     re.I,
-)
-_CONDITION_PATTERNS = (
-    (
-        "diabetes",
-        re.compile(r"\b(?:diabetes(?:\s+mellitus)?|diabetic|DM)\b", re.I),
-        "Limit sugary foods and drinks.",
-        "Watch for signs of low blood sugar.",
-    ),
-    (
-        "hypertension",
-        re.compile(r"\b(?:hypertension|high blood pressure|HTN)\b", re.I),
-        "Limit salt in your diet.",
-        "Contact your clinician if your blood pressure remains high.",
-    ),
-    (
-        "hypothyroidism",
-        re.compile(r"\bhypothyroid(?:ism)?\b", re.I),
-        "Follow the diet advised by your clinician for hypothyroidism.",
-        "Contact your clinician if hypothyroidism symptoms worsen.",
-    ),
-    (
-        "heart failure",
-        re.compile(r"\b(?:heart failure|congestive heart failure|CHF)\b", re.I),
-        "Follow any fluid limit advised by your clinician for heart failure.",
-        "Contact your clinician for sudden weight gain or worsening breathlessness.",
-    ),
 )
 _CONTINUE_PREVIOUS_MEDICINES = re.compile(
     r"\bcontinue\s+(?:the\s+)?previous\s+(?:medications?|medicines?)\b",
@@ -1966,51 +1936,6 @@ def _resume_home_medicine_extractions(
     return items
 
 
-def _condition_advice_extractions(
-    segments: list[Segment],
-    segments_by_id: dict[str, Segment],
-) -> tuple[list[_QuotedTextExtraction], list[_WarningExtraction], set[str]]:
-    context_active = False
-    evidence: dict[str, tuple[Segment, str, str]] = {}
-    for segment in segments:
-        context_match = _DIAGNOSIS_CONSULTATION_CONTEXT.search(segment.text)
-        if _is_heading(segment):
-            context_active = context_match is not None
-        elif context_match is not None:
-            context_active = True
-        if not context_active:
-            continue
-        for condition, pattern, diet_text, warning_text in _CONDITION_PATTERNS:
-            if condition not in evidence and pattern.search(segment.text):
-                evidence[condition] = (segment, diet_text, warning_text)
-
-    context = {"segments": segments_by_id}
-    diet_items = []
-    warning_items = []
-    for condition, (segment, diet_text, warning_text) in evidence.items():
-        diet_items.append(
-            _QuotedTextExtraction.model_validate(
-                {
-                    "source_ids": [segment.id],
-                    "quote_override": segment.text,
-                    "text": diet_text,
-                },
-                context=context,
-            )
-        )
-        warning_items.append(
-            _WarningExtraction.model_validate(
-                {
-                    "source_ids": [segment.id],
-                    "quote_override": segment.text,
-                    "text": warning_text,
-                },
-                context=context,
-            )
-        )
-    return diet_items, warning_items, set(evidence)
-
-
 def _add_deterministic_items(
     extraction: _CarePlanExtraction,
     segments: list[Segment],
@@ -2512,26 +2437,6 @@ def extract_care_plan(
             }
         )
     extraction = _add_deterministic_items(extraction, segments)
-    comorbidity_diet, comorbidity_warnings, detected_conditions = _condition_advice_extractions(
-        segments, segments_by_id
-    )
-    existing_diet = list(extraction.diet)
-    if "diabetes" in detected_conditions:
-        existing_diet = [
-            item for item in existing_diet if item.text.strip().rstrip(".").casefold() != "regular"
-        ]
-    extraction = extraction.model_copy(
-        update={
-            "diet": [
-                *existing_diet,
-                *comorbidity_diet,
-            ],
-            "warnings": [
-                *extraction.warnings,
-                *comorbidity_warnings,
-            ],
-        }
-    )
     if diagnostic_warnings:
         extraction = extraction.model_copy(
             update={"warnings": [*extraction.warnings, *diagnostic_warnings]}

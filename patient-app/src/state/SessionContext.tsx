@@ -11,13 +11,13 @@ import {
 } from 'react';
 
 import type {
-  BundledPatientDataId,
   CreatedPatientProfile,
   DemoAccount,
   NewPatientInput,
   PatientDataId,
   PatientLanguage,
 } from '@/demoAccounts';
+import { isPlanGeneration, requestPlan } from '@/planApi';
 import type { LocalReviewRecord } from '@/types/carePlan';
 
 const REVIEW_KEY_PREFIX = '@patient-app/review:';
@@ -28,6 +28,8 @@ interface SessionValue {
   currentUser: DemoAccount | null;
   currentPatientId: PatientDataId | null;
   createdPatients: CreatedPatientProfile[];
+  generatingPatients: Partial<Record<PatientDataId, boolean>>;
+  generatePatient: (patient: CreatedPatientProfile) => Promise<void>;
   signIn: (user: DemoAccount) => void;
   signOut: () => void;
   reviews: Partial<Record<PatientDataId, LocalReviewRecord>>;
@@ -77,7 +79,8 @@ function isCreatedPatientProfile(value: unknown): value is CreatedPatientProfile
   const language = Reflect.get(value, 'language');
   const diagnosis = Reflect.get(value, 'diagnosis');
   const dischargeSummary = Reflect.get(value, 'dischargeSummary');
-  const samplePlanId = Reflect.get(value, 'samplePlanId');
+  const generation = Reflect.get(value, 'generation');
+  const legacySampleId = Reflect.get(value, 'samplePlanId');
 
   return (
     typeof id === 'string' &&
@@ -94,7 +97,8 @@ function isCreatedPatientProfile(value: unknown): value is CreatedPatientProfile
     diagnosis.trim().length > 0 &&
     typeof dischargeSummary === 'string' &&
     dischargeSummary.trim().length > 0 &&
-    (samplePlanId === 'patient-a' || samplePlanId === 'patient-b')
+    (legacySampleId === 'patient-a' || legacySampleId === 'patient-b') &&
+    (generation === undefined || isPlanGeneration(generation))
   );
 }
 
@@ -120,21 +124,14 @@ function errorMessage(error: unknown) {
   return error instanceof Error ? error.message : String(error);
 }
 
-function matchingSamplePlan(diagnosis: string): BundledPatientDataId {
-  const normalized = diagnosis.toLowerCase();
-  if (/\b(?:post[- ]?(?:surgical|operative|op)|surg(?:ery|ical)|appendectom)\b/.test(normalized)) {
-    return 'patient-a';
-  }
-  if (/\b(?:chronic|diabet(?:es|ic)?|hypertension|asthma)\b/.test(normalized)) {
-    return 'patient-b';
-  }
-  return 'patient-a';
-}
-
 export function SessionProvider({ children }: PropsWithChildren) {
   const [currentUser, setCurrentUser] = useState<DemoAccount | null>(null);
   const [currentPatientId, setCurrentPatientId] = useState<PatientDataId | null>(null);
   const [createdPatients, setCreatedPatients] = useState<CreatedPatientProfile[]>([]);
+  const generatingIds = useRef(new Set<PatientDataId>());
+  const [generatingPatients, setGeneratingPatients] = useState<
+    Partial<Record<PatientDataId, boolean>>
+  >({});
   const [reviews, setReviews] = useState<Partial<Record<PatientDataId, LocalReviewRecord>>>({});
   const [patientLanguages, setPatientLanguages] = useState<
     Partial<Record<PatientDataId, PatientLanguage>>
@@ -308,7 +305,6 @@ export function SessionProvider({ children }: PropsWithChildren) {
         suffix += 1;
       }
 
-      // TODO: Wire discharge-summary generation here; until then this profile uses a sample plan.
       const patient: CreatedPatientProfile = {
         id,
         name,
@@ -316,7 +312,7 @@ export function SessionProvider({ children }: PropsWithChildren) {
         language: input.language,
         diagnosis,
         dischargeSummary,
-        samplePlanId: matchingSamplePlan(diagnosis),
+        samplePlanId: 'patient-a', // Kept for compatibility; never displayed as this patient.
       };
       const updated = [...createdPatients, patient];
       setCreatedPatients(updated);
@@ -335,11 +331,40 @@ export function SessionProvider({ children }: PropsWithChildren) {
     [createdPatients, currentUser],
   );
 
+  const generatePatient = useCallback(async (patient: CreatedPatientProfile) => {
+    if (currentUser?.role !== 'clinician' || generatingIds.current.has(patient.id)) return;
+    generatingIds.current.add(patient.id);
+    setGeneratingPatients((previous) => ({ ...previous, [patient.id]: true }));
+    try {
+      const generation = await requestPlan(patient);
+      setCreatedPatients((previous) => previous.map((item) =>
+        item.id === patient.id ? { ...item, generation } : item,
+      ));
+      storageQueue.current = storageQueue.current.catch(() => undefined).then(async () => {
+        const raw = await AsyncStorage.getItem(PATIENTS_STORAGE_KEY);
+        const stored = raw ? parseCreatedPatients(raw) : [];
+        if (!stored.some((item) => item.id === patient.id)) {
+          throw new Error("The patient profile was not saved.");
+        }
+        await AsyncStorage.setItem(PATIENTS_STORAGE_KEY, JSON.stringify(stored.map((item) =>
+          item.id === patient.id ? { ...item, generation } : item,
+        )));
+      }).catch((error: unknown) => {
+        setReviewStorageError(`Could not save this plan on the device: ${errorMessage(error)}`);
+      });
+    } finally {
+      generatingIds.current.delete(patient.id);
+      setGeneratingPatients((previous) => ({ ...previous, [patient.id]: false }));
+    }
+  }, [currentUser]);
+
   const value = useMemo<SessionValue>(
     () => ({
       currentUser,
       currentPatientId,
       createdPatients,
+      generatingPatients,
+      generatePatient,
       signIn,
       signOut,
       reviews,
@@ -358,6 +383,8 @@ export function SessionProvider({ children }: PropsWithChildren) {
       currentUser,
       patientLanguages,
       createdPatients,
+      generatingPatients,
+      generatePatient,
       localDataLoaded,
       reviewPlan,
       reviewStorageError,

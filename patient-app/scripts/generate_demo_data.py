@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import argparse
 import json
 import re
 import sys
@@ -69,10 +70,7 @@ Follow-up:
 See the surgical clinic in 1 week for a wound check.
 """
 
-SUMMARY_FILES = (
-    ("patient-a", "te", POST_SURGERY_SUMMARY),
-    ("patient-b", "en", (ROOT / "samples" / "discharge_001.txt").read_text(encoding="utf-8")),
-)
+PATIENT_B_SOURCE = ROOT / "samples" / "discharge_001.txt"
 
 
 def _timetable(plan: CarePlan) -> list[dict[str, Any]]:
@@ -173,13 +171,15 @@ def generate(patient_id: str, language: str, source_text: str) -> None:
     if isinstance(plan, NeedsReview):
         raise RuntimeError(f"{patient_id}: extraction needs review; no patient data was exported.")
 
-    translations = translate_plan_items(plan, client=client) if language == "te" else None
+    bilingual = patient_id == "patient-b"
+    translations = translate_plan_items(plan, client=client) if language == "te" or bilingual else None
     english_text = render_english(plan, translations)
     reports = [check_faithfulness(plan, english_text, source_text)]
     fridge_report = check_faithfulness(plan, render_english(plan), source_text)
     if fridge_report is not reports[0]:
         reports.append(fridge_report)
-    if language == "te":
+    telugu_text: str | None = None
+    if language == "te" or bilingual:
         telugu_text = render_telugu(plan, translations)
         reports.append(
             check_faithfulness(
@@ -190,9 +190,7 @@ def generate(patient_id: str, language: str, source_text: str) -> None:
                 translation_review_reasons=translation_review_reasons(translations),
             )
         )
-        patient_text = telugu_text
-    else:
-        patient_text = english_text
+    patient_text = telugu_text if language == "te" and telugu_text is not None else english_text
 
     flags = list(
         dict.fromkeys(flag for report in reports for flag in review.report_flags(report))
@@ -206,6 +204,8 @@ def generate(patient_id: str, language: str, source_text: str) -> None:
             build_fridge_sheet_pdf(plan, source_text, f"patient-app-{patient_id}")
         )
     bundle = _bundle(patient_id, language, plan, patient_text, source_text, flags)
+    if bilingual and telugu_text is not None:
+        bundle.update(patientTextEn=english_text, patientTextTe=telugu_text)
     DATA_DIR.mkdir(parents=True, exist_ok=True)
     (DATA_DIR / f"{patient_id}.json").write_text(
         json.dumps(bundle, ensure_ascii=False, indent=2) + "\n",
@@ -219,12 +219,21 @@ def generate(patient_id: str, language: str, source_text: str) -> None:
 
 
 def main() -> None:
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--patient", choices=("patient-a", "patient-b"))
+    parser.add_argument("--patient-b-summary", type=Path, default=PATIENT_B_SOURCE)
+    args = parser.parse_args()
     errors = []
-    for patient_id, language, summary in SUMMARY_FILES:
+    for patient_id in ("patient-a", "patient-b"):
+        if args.patient is not None and patient_id != args.patient:
+            continue
         try:
-            generate(patient_id, language, summary)
+            if patient_id == "patient-a":
+                generate(patient_id, "te", POST_SURGERY_SUMMARY)
+            else:
+                generate(patient_id, "en", args.patient_b_summary.read_text(encoding="utf-8-sig"))
         except Exception as error:
-            errors.append(str(error))
+            errors.append(f"{patient_id}: {error}")
     if errors:
         raise SystemExit("\n".join(errors))
 

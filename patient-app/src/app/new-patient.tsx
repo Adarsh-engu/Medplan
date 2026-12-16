@@ -1,6 +1,7 @@
 import { Redirect, router } from 'expo-router';
 import { useState } from 'react';
 import {
+  Platform,
   Pressable,
   SafeAreaView,
   ScrollView,
@@ -11,11 +12,12 @@ import {
 } from 'react-native';
 
 import { colors } from '@/components/PatientScreen';
+import { fonts, label, sizes, space } from '@/theme';
 import { useSession } from '@/state/SessionContext';
 import type { PatientLanguage } from '@/demoAccounts';
 
 export default function NewPatientScreen() {
-  const { currentUser, createPatient } = useSession();
+  const { currentUser, createPatient, generatePatient } = useSession();
   const [name, setName] = useState('');
   const [age, setAge] = useState('');
   const [language, setLanguage] = useState<PatientLanguage>('en');
@@ -45,7 +47,7 @@ export default function NewPatientScreen() {
     setSaving(true);
     setError('');
     try {
-      await createPatient({
+      const patient = await createPatient({
         name,
         age: parsedAge,
         language,
@@ -53,6 +55,7 @@ export default function NewPatientScreen() {
         dischargeSummary,
       });
       router.replace('/(tabs)/plan');
+      void generatePatient(patient);
     } catch (submitError) {
       setError(submitError instanceof Error ? submitError.message : String(submitError));
       setSaving(false);
@@ -65,8 +68,7 @@ export default function NewPatientScreen() {
         <Text style={styles.eyebrow}>CLINICIAN</Text>
         <Text style={styles.title}>New patient</Text>
         <Text style={styles.subtitle}>
-          Details stay on this device. The care plan will use a labelled sample bundle until
-          generation is connected.
+          Synthetic demo only. This sends the summary to your configured demo server for generation. Do not enter real patient data.
         </Text>
 
         <View style={styles.field}>
@@ -156,106 +158,45 @@ export default function NewPatientScreen() {
 }
 
 const styles = StyleSheet.create({
-  safeArea: {
-    flex: 1,
-    backgroundColor: colors.background,
-  },
-  content: {
-    padding: 22,
-    paddingBottom: 36,
-    gap: 18,
-  },
-  eyebrow: {
-    color: colors.accent,
-    fontSize: 13,
-    fontWeight: '700',
-    letterSpacing: 1,
-  },
+  safeArea: { flex: 1, backgroundColor: colors.paper },
+  content: { padding: space.x5, paddingBottom: space.x7, gap: space.x4 },
+  eyebrow: { ...label, color: colors.accent },
   title: {
-    color: colors.ink,
-    fontSize: 28,
-    fontWeight: '700',
+    color: colors.ink, fontFamily: fonts.serif, fontSize: 26, lineHeight: 32,
+    fontWeight: Platform.OS === 'android' ? '700' : '600', letterSpacing: -0.4,
   },
   subtitle: {
-    color: colors.muted,
-    fontSize: 15,
-    lineHeight: 22,
+    color: colors.muted, fontFamily: fonts.sans, fontSize: sizes.small, lineHeight: 20,
+    paddingBottom: space.x2, borderBottomWidth: 1, borderBottomColor: colors.rule,
   },
-  field: {
-    gap: 7,
-  },
-  label: {
-    color: colors.ink,
-    fontSize: 14,
-    fontWeight: '600',
-  },
+  field: { gap: space.x1 },
+  label: { ...label, color: colors.inkSoft },
   input: {
-    minHeight: 48,
-    paddingHorizontal: 12,
-    paddingVertical: 10,
-    borderWidth: 1,
-    borderColor: colors.border,
-    borderRadius: 10,
-    color: colors.ink,
-    backgroundColor: colors.surface,
-    fontSize: 15,
+    minHeight: 46, paddingHorizontal: space.x3, paddingVertical: space.x2,
+    borderWidth: 1, borderColor: colors.ruleStrong, borderRadius: 2, color: colors.ink,
+    backgroundColor: colors.surface, fontFamily: fonts.sans, fontSize: sizes.body,
   },
   summaryInput: {
-    minHeight: 160,
+    minHeight: 168, fontFamily: fonts.mono, fontSize: 12, lineHeight: 19,
+    textAlignVertical: 'top',
   },
-  languageRow: {
-    flexDirection: 'row',
-    gap: 10,
-  },
+  languageRow: { flexDirection: 'row', gap: space.x2 },
   languageOption: {
-    minWidth: 110,
-    alignItems: 'center',
-    padding: 12,
-    borderWidth: 1,
-    borderColor: colors.border,
-    borderRadius: 10,
-    backgroundColor: colors.surface,
+    minWidth: 108, alignItems: 'center', paddingVertical: space.x3, borderWidth: 1,
+    borderColor: colors.ruleStrong, borderRadius: 2, backgroundColor: colors.surface,
   },
-  languageSelected: {
-    borderColor: colors.accent,
-    backgroundColor: '#E8F2ED',
-  },
-  languageText: {
-    color: colors.muted,
-    fontSize: 15,
-  },
-  languageTextSelected: {
-    color: colors.accent,
-    fontWeight: '700',
-  },
-  error: {
-    color: '#A33131',
-    fontSize: 14,
-    lineHeight: 20,
-  },
-  submit: {
-    alignItems: 'center',
-    padding: 15,
-    borderRadius: 11,
-    backgroundColor: colors.accent,
-  },
+  languageSelected: { borderColor: colors.accent, backgroundColor: colors.accentSoft },
+  languageText: { color: colors.muted, fontFamily: fonts.sans, fontSize: sizes.body },
+  languageTextSelected: { color: colors.accent, fontWeight: '600' },
+  error: { color: colors.hold, fontFamily: fonts.sans, fontSize: sizes.small, lineHeight: 19 },
+  submit: { alignItems: 'center', paddingVertical: 14, borderRadius: 2, backgroundColor: colors.accent },
   submitText: {
-    color: '#FFFFFF',
-    fontSize: 16,
-    fontWeight: '700',
+    color: colors.onAccent, fontFamily: fonts.sans, fontSize: sizes.body, fontWeight: '600',
   },
-  disabled: {
-    opacity: 0.55,
-  },
-  pressed: {
-    opacity: 0.75,
-  },
-  cancel: {
-    alignItems: 'center',
-    padding: 10,
-  },
+  disabled: { opacity: 0.5 },
+  pressed: { opacity: 0.85 },
+  cancel: { alignItems: 'center', paddingVertical: space.x2 },
   cancelText: {
-    color: colors.accent,
-    fontWeight: '600',
+    color: colors.muted, fontFamily: fonts.sans, fontSize: sizes.small, fontWeight: '600',
   },
 });

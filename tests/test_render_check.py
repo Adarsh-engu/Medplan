@@ -264,3 +264,25 @@ def test_plan_without_any_medication_means_needs_review() -> None:
     assert report.needs_review
     assert not report.verified
     assert "medications" in report.missing_required_sections
+
+
+def test_checker_accepts_literal_day_first_date_as_iso_but_not_a_different_date() -> None:
+    quote = "Attend clinic on 12/01/2026."
+    source = f"{SOURCE_TEXT} {quote}"
+    plan = make_plan()
+    for when, verified in (("2026-01-12", True), ("2026-12-01", False)):
+        follow_up = plan.follow_ups[0].model_copy(
+            update={"instruction": "Attend clinic", "when": when, "source_quote": quote}
+        )
+        updated = plan.model_copy(update={"follow_ups": [follow_up]})
+        report = check_faithfulness(updated, render_english(updated), source)
+        assert report.verified == verified
+
+
+def test_checker_accepts_equal_mass_and_does_not_accept_wrong_amount() -> None:
+    plan = make_plan()
+    for dose, verified in (("0.5 g", True), ("5 g", False)):
+        medicine = plan.medications[0].model_copy(update={"dose": dose})
+        updated = plan.model_copy(update={"medications": [medicine, *plan.medications[1:]]})
+        report = check_faithfulness(updated, render_english(updated), SOURCE_TEXT)
+        assert report.verified == verified

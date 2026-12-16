@@ -2,6 +2,7 @@
 
 import re
 from dataclasses import dataclass
+from decimal import Decimal
 
 from medplain.planner import (
     Segment,
@@ -13,6 +14,7 @@ from medplain.planner import (
 )
 from medplain.safety import SAFETY_CUE
 from medplain.schema import CarePlan
+from medplain.submit import _DATE_CANDIDATE, _date_as_iso
 
 _NUMBER_PATTERN = re.compile(r"\d+(?:[.,:/-]\d+)*")
 _NUMBER_WORDS = {
@@ -108,9 +110,53 @@ def _word_stem(token: str) -> str:
     return _MEDICAL_STEM_EQUIVALENTS.get(normalized, normalized)
 
 
+_MEASURE = re.compile(
+    r"(?<![\w./-])(?P<n>(?:[0-9]{1,3}(?:,[0-9]{3})+|[0-9]+)(?:\.[0-9]+)?)"
+    r"\s*(?P<u>micrograms?|milligrams?|grams?|mcg|μg|µg|mg|g|millilit(?:er|re)s?|ml|"
+    r"tablets?|tabs?|capsules?|caps?|puffs?|drops?|units?|iu|u)(?!\w)",
+    re.IGNORECASE,
+)
+_UNIT_ALIASES = {
+    "microgram": "mcg", "milligram": "mg", "gram": "g", "μg": "mcg", "µg": "mcg",
+    "milliliter": "ml", "millilitre": "ml", "tab": "tablet", "cap": "capsule", "u": "unit",
+}
+
+
+def _canonical_dates(text: str) -> str:
+    return _DATE_CANDIDATE.sub(lambda m: _date_as_iso(m.group()) or m.group(), text)
+
+
+def _canonical_measures(text: str) -> str:
+    def replace(match: re.Match[str]) -> str:
+        unit = match["u"].casefold().removesuffix("s")
+        unit = _UNIT_ALIASES.get(unit, unit)
+        number = Decimal(match["n"].replace(",", ""))
+        if unit in {"mcg", "mg", "g"}:
+            number *= {"mcg": 1, "mg": 1000, "g": 1000000}[unit]
+            unit = "mcg"
+        return f"{number.normalize():f} {unit}"
+
+    return _MEASURE.sub(replace, text)
+
+
+def _canonical_facts(text: str) -> str:
+    text = _canonical_measures(_canonical_dates(_normalize(text)))
+    text = re.sub(r"\b(?:by mouth|orally)\b", "oral", text)
+    return re.sub(r"\b(?:with a meal|with meals)\b", "with food", text)
+
+
+def _bounded_phrase(phrase: str, text: str) -> bool:
+    return bool(re.search(rf"(?<!\w){re.escape(phrase)}(?!\w)", text))
+
+
 def _matches_source(value: str, source_quote: str) -> bool:
-    if _normalize(value) in _normalize(source_quote):
+    actual = _canonical_facts(value)
+    source = _canonical_facts(source_quote)
+    if _bounded_phrase(actual, source):
         return True
+    # Do not use token bags for complete dates or quantities: order and units matter.
+    if _DATE_CANDIDATE.search(value) or _MEASURE.search(value):
+        return False
     value_stems = [_word_stem(token) for token in _TOKEN.findall(value)]
     source_stems = {_word_stem(token) for token in _TOKEN.findall(source_quote)}
     return bool(value_stems) and all(stem in source_stems for stem in value_stems)
@@ -133,7 +179,7 @@ def check_faithfulness(
 ) -> FaithfulnessReport:
     """Check rendered facts and report source-segment coverage and unused safety text."""
     unverified: list[str] = []
-    normalized_render = _normalize(rendered_text)
+    normalized_render = _canonical_facts(rendered_text)
 
     def verify(value: str | None, source_quote: str) -> None:
         if value and not _matches_source(value, source_quote) and value not in unverified:
@@ -145,7 +191,10 @@ def check_faithfulness(
         for value in (medication.name, medication.dose):
             if value is None:
                 continue
-            if _normalize(value) not in normalized_render and value not in unverified:
+            if (
+                not _bounded_phrase(_canonical_facts(value), normalized_render)
+                and value not in unverified
+            ):
                 unverified.append(value)
         if medication.frequency is not None and not frequency_is_grounded(
             medication.frequency, medication.source_quote
@@ -266,8 +315,22 @@ def check_faithfulness(
     for quote in instruction_quotes:
         mark_quote_used(quote, instruction_ids)
 
-    for number in _NUMBER_PATTERN.findall(rendered_text):
-        is_quoted = any(_contains_number(number, quote) for quote in all_quotes)
+    # Compare complete dates in canonical day-first/ISO equivalence; do not
+    # try to wash out unrecognised numbers by accepting them individually.
+    canonical_quotes = tuple(_canonical_dates(quote) for quote in all_quotes)
+    dated_text = _canonical_dates(rendered_text)
+    for number_match in _NUMBER_PATTERN.finditer(dated_text):
+        number = number_match.group()
+        is_quoted = any(_contains_number(number, quote) for quote in canonical_quotes)
+        # If the displayed dose uses a different, equivalent unit, keep the
+        # number and unit together when checking it against the source.
+        measure = _MEASURE.match(dated_text, number_match.start())
+        if not is_quoted and measure is not None and measure["n"] == number:
+            equivalent = _canonical_measures(measure.group())
+            is_quoted = any(
+                _bounded_phrase(equivalent, _canonical_measures(quote))
+                for quote in canonical_quotes
+            )
         if not is_quoted and number not in unverified:
             unverified.append(number)
 

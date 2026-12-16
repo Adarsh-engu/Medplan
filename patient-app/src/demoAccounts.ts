@@ -1,3 +1,5 @@
+import type { PlanGeneration } from '@/planApi';
+
 export type DemoRole = 'clinician' | 'patient';
 export type BundledPatientDataId = 'patient-a' | 'patient-b';
 export type PatientDataId = BundledPatientDataId | `patient-created-${string}`;
@@ -23,7 +25,9 @@ export interface NewPatientInput {
 
 export interface CreatedPatientProfile extends NewPatientInput {
   id: PatientDataId;
+  // Legacy field for the locally generated bundle loader; never used for generation.
   samplePlanId: BundledPatientDataId;
+  generation?: PlanGeneration;
 }
 
 export const demoAccounts: DemoAccount[] = [

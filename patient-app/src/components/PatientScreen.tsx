@@ -1,27 +1,50 @@
-import type { PropsWithChildren } from 'react';
-import { Pressable, ScrollView, StyleSheet, Text, View } from 'react-native';
+import { useEffect, useState, type PropsWithChildren } from 'react';
+import { Platform, Pressable, ScrollView, StyleSheet, Text, View } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
 
 import { resolvePatientBundle } from '@/data/plans';
 import { useSession } from '@/state/SessionContext';
+import { patientFlagText } from '@/patientCopy';
+import { colors, fonts, label, sizes, space } from '@/theme';
 import type { PatientBundle } from '@/types/carePlan';
 
-export const colors = {
-  background: '#F6F8F7',
-  surface: '#FFFFFF',
-  ink: '#1C2B27',
-  muted: '#64736D',
-  accent: '#276B57',
-  border: '#DDE5E1',
-  warning: '#9A4F18',
-};
+export { colors };
 
 interface PatientScreenProps extends PropsWithChildren {
   title: string;
   subtitle?: string;
+  eyebrow?: string;
 }
 
-export function PatientScreen({ title, subtitle, children }: PatientScreenProps) {
+// The API does not stream stage events. This rotating label describes the workflow,
+// not a server acknowledgement that a stage has completed.
+const GENERATION_STAGES = [
+  'Reading the summary', 'Grounding the plan', 'Translating', 'Checking against the source',
+] as const;
+const PROGRESS_INTERVAL_MS = 4_000;
+
+function GenerationProgress() {
+  const [stage, setStage] = useState(0);
+  useEffect(() => {
+    const timer = setInterval(() => {
+      setStage((old) => Math.min(old + 1, GENERATION_STAGES.length - 1));
+    }, PROGRESS_INTERVAL_MS);
+    return () => clearInterval(timer);
+  }, []);
+  return (
+    <View style={styles.progress}>
+      <Text style={styles.progressLabel}>RUN IN PROGRESS</Text>
+      <Text accessibilityLiveRegion="polite" style={styles.progressText}>
+        Step {stage + 1} of {GENERATION_STAGES.length}, estimated: {GENERATION_STAGES[stage]}.
+      </Text>
+      <Text style={styles.progressNote}>
+        The server returns the whole plan at the end. This screen does not stream.
+      </Text>
+    </View>
+  );
+}
+
+export function PatientScreen({ title, subtitle, eyebrow, children }: PatientScreenProps) {
   const {
     currentUser,
     currentPatientId,
@@ -29,6 +52,8 @@ export function PatientScreen({ title, subtitle, children }: PatientScreenProps)
     patientLanguages,
     setPatientLanguage,
     reviewStorageError,
+    generatePatient,
+    generatingPatients,
   } = useSession();
   const createdPatient = createdPatients.find((patient) => patient.id === currentPatientId);
   const selectedLanguage = currentPatientId
@@ -43,9 +68,10 @@ export function PatientScreen({ title, subtitle, children }: PatientScreenProps)
       <ScrollView contentContainerStyle={styles.content}>
         <View style={styles.heading}>
           <Text style={styles.eyebrow}>
-            {createdPatient
-              ? `${createdPatient.name} · age ${createdPatient.age}`
-              : currentUser?.name ?? 'Patient demo'}
+            {eyebrow ??
+              (createdPatient
+                ? `${createdPatient.name} · age ${createdPatient.age}`
+                : currentUser?.name ?? 'Patient demo')}
           </Text>
           <Text style={styles.title}>{title}</Text>
           {subtitle ? <Text style={styles.subtitle}>{subtitle}</Text> : null}
@@ -76,12 +102,27 @@ export function PatientScreen({ title, subtitle, children }: PatientScreenProps)
           ) : null}
         </View>
         {reviewStorageError ? <Text style={styles.storageError}>{reviewStorageError}</Text> : null}
-        {createdPatient ? (
-          <View style={styles.sampleNotice}>
-            <Text style={styles.sampleNoticeText}>
-              sample plan, generation not wired yet.
+        {createdPatient && generatingPatients[createdPatient.id] ? <GenerationProgress /> : null}
+        {createdPatient && !generatingPatients[createdPatient.id]
+          && createdPatient.generation?.status !== 'ready' ? (
+          <Card>
+            <SectionTitle>Plan not generated</SectionTitle>
+            <Text style={textStyles.body}>
+              {createdPatient.generation?.status === 'failed'
+                ? createdPatient.generation.message : 'No verified plan has been returned.'}
             </Text>
-          </View>
+            {createdPatient.generation?.status === 'failed' && currentUser?.role === 'clinician'
+              ? createdPatient.generation.flags?.map((flag, index) => (
+                <Text key={`${index}-${flag}`} style={textStyles.muted}>• {flag}</Text>
+              )) : null}
+            {currentUser?.role === 'clinician' ? (
+              <Pressable accessibilityRole="button" onPress={() => void generatePatient(createdPatient)}>
+                <Text style={textStyles.action}>
+                  {createdPatient.generation ? 'Retry generation' : 'Generate plan'}
+                </Text>
+              </Pressable>
+            ) : null}
+          </Card>
         ) : null}
         {children}
       </ScrollView>
@@ -97,6 +138,27 @@ export function SectionTitle({ children }: PropsWithChildren) {
   return <Text style={styles.sectionTitle}>{children}</Text>;
 }
 
+/** The hold mark: a square with a bar, the same glyph the web page uses. */
+export function HoldMark({ color = colors.hold }: { color?: string }) {
+  return (
+    <View style={[styles.mark, { borderColor: color }]}>
+      <View style={[styles.markBar, { backgroundColor: color }]} />
+    </View>
+  );
+}
+
+export function CheckMark({ color = colors.accent }: { color?: string }) {
+  return (
+    <View style={[styles.mark, { borderColor: color }]}>
+      <View style={[styles.markCheck, { borderColor: color }]} />
+    </View>
+  );
+}
+
+/**
+ * What a patient sees when the plan has not been cleared: no plan text, no
+ * timetable, nothing to read as guidance. It has to be unmistakable at a glance.
+ */
 export function ReviewPending({ bundle }: { bundle: PatientBundle }) {
   const { currentUser, reviews } = useSession();
   const review = reviews[bundle.id];
@@ -105,16 +167,25 @@ export function ReviewPending({ bundle }: { bundle: PatientBundle }) {
   }
 
   return (
-    <PatientScreen title="Plan awaiting review">
-      <Card>
-        <SectionTitle>Not ready to share</SectionTitle>
+    <PatientScreen title="Plan held" subtitle="Not shown until a clinician signs it">
+      <View style={styles.holdBand}>
+        <View style={styles.holdHead}>
+          <HoldMark />
+          <Text style={styles.holdLabel}>Awaiting clinician review</Text>
+        </View>
+        <Text style={styles.holdHeadline}>Your care plan is written, but it is not cleared yet.</Text>
         <Text style={textStyles.body}>
-          A clinician must review this demo plan before it is shown as patient guidance.
+          A clinician has to check this plan against your discharge summary and put their name on
+          it. Until then it stays here and cannot be read out or downloaded.
         </Text>
-        {bundle.review.flags.map((flag) => (
-          <Text key={flag} style={textStyles.muted}>
-            • {flag}
-          </Text>
+      </View>
+      <Card>
+        <SectionTitle>What is being checked</SectionTitle>
+        {bundle.review.flags.map((flag, index) => (
+          <View key={flag} style={styles.flagRow}>
+            <Text style={styles.flagNumber}>{String(index + 1).padStart(2, '0')}</Text>
+            <Text style={textStyles.body}>{patientFlagText(flag)}</Text>
+          </View>
         ))}
       </Card>
     </PatientScreen>
@@ -124,103 +195,199 @@ export function ReviewPending({ bundle }: { bundle: PatientBundle }) {
 export const textStyles = StyleSheet.create({
   body: {
     color: colors.ink,
-    fontSize: 16,
-    lineHeight: 24,
+    fontFamily: fonts.serif,
+    fontSize: sizes.reading,
+    lineHeight: 26,
   },
   muted: {
     color: colors.muted,
-    fontSize: 14,
+    fontFamily: fonts.sans,
+    fontSize: sizes.small,
     lineHeight: 21,
   },
   medicineName: {
     color: colors.ink,
-    fontSize: 17,
+    fontFamily: fonts.serif,
+    fontSize: 19,
+    lineHeight: 24,
+    fontWeight: Platform.OS === 'android' ? '700' : '600',
+  },
+  action: {
+    color: colors.accent,
+    fontFamily: fonts.sans,
+    fontSize: sizes.body,
     fontWeight: '600',
+    paddingVertical: space.x1,
   },
 });
 
 const styles = StyleSheet.create({
   safeArea: {
     flex: 1,
-    backgroundColor: colors.background,
+    backgroundColor: colors.paper,
   },
   content: {
-    padding: 20,
-    paddingBottom: 36,
-    gap: 16,
+    paddingHorizontal: space.x5,
+    paddingTop: space.x4,
+    paddingBottom: space.x7,
+    gap: space.x4,
   },
   heading: {
-    gap: 5,
-    marginBottom: 4,
+    gap: space.x1,
+    paddingBottom: space.x3,
+    borderBottomWidth: 1,
+    borderBottomColor: colors.rule,
   },
   eyebrow: {
+    ...label,
     color: colors.accent,
-    fontSize: 13,
-    fontWeight: '600',
+    marginBottom: space.x1,
   },
   title: {
     color: colors.ink,
-    fontSize: 28,
-    fontWeight: '700',
+    fontFamily: fonts.serif,
+    fontSize: sizes.headline,
+    lineHeight: 32,
+    fontWeight: Platform.OS === 'android' ? '700' : '600',
+    letterSpacing: -0.3,
   },
   subtitle: {
     color: colors.muted,
-    fontSize: 15,
-    lineHeight: 22,
+    fontFamily: fonts.sans,
+    fontSize: sizes.small,
+    lineHeight: 20,
   },
   card: {
-    padding: 16,
-    gap: 12,
-    borderRadius: 14,
+    padding: space.x4,
+    gap: space.x3,
     borderWidth: 1,
-    borderColor: colors.border,
+    borderColor: colors.rule,
+    borderRadius: 2,
     backgroundColor: colors.surface,
   },
   sectionTitle: {
     color: colors.ink,
+    fontFamily: fonts.serif,
     fontSize: 18,
-    fontWeight: '700',
+    lineHeight: 23,
+    fontWeight: Platform.OS === 'android' ? '700' : '600',
   },
   storageError: {
-    color: '#A33131',
-    fontSize: 13,
+    color: colors.hold,
+    fontFamily: fonts.sans,
+    fontSize: sizes.small,
     lineHeight: 19,
-  },
-  sampleNotice: {
-    paddingHorizontal: 12,
-    paddingVertical: 8,
-    borderRadius: 8,
-    backgroundColor: '#FFF4D6',
-  },
-  sampleNoticeText: {
-    color: '#765111',
-    fontSize: 13,
-    fontWeight: '600',
   },
   languageToggle: {
     flexDirection: 'row',
     alignSelf: 'flex-start',
-    marginTop: 8,
-    padding: 3,
-    borderRadius: 10,
-    backgroundColor: '#E8ECE9',
+    marginTop: space.x3,
+    borderWidth: 1,
+    borderColor: colors.ruleStrong,
+    borderRadius: 2,
+    overflow: 'hidden',
   },
   languageOption: {
-    minWidth: 76,
+    minWidth: 84,
     alignItems: 'center',
-    paddingHorizontal: 10,
-    paddingVertical: 7,
-    borderRadius: 8,
+    paddingHorizontal: space.x3,
+    paddingVertical: space.x2,
+    backgroundColor: colors.paper,
   },
   languageSelected: {
-    backgroundColor: '#FFFFFF',
+    backgroundColor: colors.accent,
   },
   languageText: {
     color: colors.muted,
-    fontSize: 13,
+    fontFamily: fonts.sans,
+    fontSize: sizes.small,
+    fontWeight: '600',
   },
   languageTextSelected: {
-    color: colors.accent,
-    fontWeight: '700',
+    color: colors.onAccent,
+  },
+  mark: {
+    width: 22,
+    height: 22,
+    borderWidth: 1.5,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  markBar: {
+    width: 10,
+    height: 2.4,
+  },
+  markCheck: {
+    width: 9,
+    height: 5,
+    borderLeftWidth: 2,
+    borderBottomWidth: 2,
+    transform: [{ rotate: '-45deg' }],
+    marginTop: -2,
+  },
+  holdBand: {
+    gap: space.x3,
+    padding: space.x4,
+    borderWidth: 1,
+    borderColor: colors.holdLine,
+    borderLeftWidth: 4,
+    borderLeftColor: colors.hold,
+    borderRadius: 2,
+    backgroundColor: colors.holdSoft,
+  },
+  holdHead: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: space.x2,
+  },
+  holdLabel: {
+    ...label,
+    color: colors.hold,
+  },
+  holdHeadline: {
+    color: colors.ink,
+    fontFamily: fonts.serif,
+    fontSize: 19,
+    lineHeight: 25,
+    fontWeight: Platform.OS === 'android' ? '700' : '600',
+  },
+  flagRow: {
+    flexDirection: 'row',
+    gap: space.x3,
+    paddingTop: space.x2,
+    borderTopWidth: 1,
+    borderTopColor: colors.rule,
+  },
+  flagNumber: {
+    color: colors.hold,
+    fontFamily: fonts.mono,
+    fontSize: sizes.micro,
+    lineHeight: 24,
+  },
+  progress: {
+    gap: space.x1,
+    padding: space.x4,
+    borderWidth: 1,
+    borderColor: colors.pendingLine,
+    borderLeftWidth: 4,
+    borderLeftColor: colors.pending,
+    borderRadius: 2,
+    backgroundColor: colors.pendingSoft,
+  },
+  progressLabel: {
+    ...label,
+    color: colors.pending,
+  },
+  progressText: {
+    color: colors.ink,
+    fontFamily: fonts.serif,
+    fontSize: sizes.reading,
+    lineHeight: 24,
+  },
+  progressNote: {
+    color: colors.muted,
+    fontFamily: fonts.sans,
+    fontSize: 12,
+    lineHeight: 18,
   },
 });

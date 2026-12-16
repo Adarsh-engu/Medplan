@@ -766,7 +766,7 @@ def test_medication_without_dose_needs_allowed_form_and_diagnostic_stays_out_of_
         "Medication Combivent in source segment S4 has no parseable dose.",
         "Medication guaifenesin in source segment S5 has no parseable dose.",
     ]
-    assert any(warning.text == "Watch for signs of low blood sugar." for warning in result.warnings)
+    assert all(warning.diagnostic for warning in result.warnings)
     assert all(warning.diagnostic for warning in diagnostic_warnings)
     assert all("diagnostic" not in warning for warning in result.model_dump()["warnings"])
     assert "- Combivent: Take every 4 hours." in render_english(result)
@@ -929,8 +929,8 @@ def test_post_pass_fills_safety_lifestyle_and_follow_up_items() -> None:
         in warning_texts
     )
     assert "Seek urgent care for chest pain or difficulty breathing." in warning_texts
-    assert "Watch for signs of low blood sugar." in warning_texts
-    assert "Contact your clinician if your blood pressure remains high." in warning_texts
+    assert "Watch for signs of low blood sugar." not in warning_texts
+    assert "Contact your clinician if your blood pressure remains high." not in warning_texts
     assert len(result.lifestyle_advice) == 1
     assert len(result.follow_ups) == 1
     assert result.follow_ups[0].when == "in 2 weeks"
@@ -1094,7 +1094,7 @@ def test_pain_management_from_hospital_course_is_preserved_in_other_advice() -> 
     assert any("Resume home medications" in item.text for item in result.instructions)
 
 
-def test_comorbidities_add_condition_specific_diet_and_warning_advice() -> None:
+def test_comorbidities_do_not_inject_advice_into_explicit_diet() -> None:
     summary = (
         "ADMISSION DIAGNOSIS:\n"
         "Type 2 diabetes and hypertension.\n"
@@ -1106,19 +1106,8 @@ def test_comorbidities_add_condition_specific_diet_and_warning_advice() -> None:
     result = extract_care_plan(summary, client=mock_client(""))
 
     assert isinstance(result, CarePlan)
-    diet_texts = [item.text for item in result.diet]
-    warning_texts = [item.text for item in result.warnings]
-    assert "Regular." not in diet_texts
-    assert any("sugary" in item.casefold() for item in diet_texts)
-    assert any("salt" in item.casefold() for item in diet_texts)
-    assert any("hypothyroidism" in item.casefold() for item in diet_texts)
-    assert any("fluid limit" in item.casefold() for item in diet_texts)
-    assert any("low blood sugar" in item.casefold() for item in warning_texts)
-    assert any("blood pressure" in item.casefold() for item in warning_texts)
-    assert any("hypothyroidism" in item.casefold() for item in warning_texts)
-    assert any("weight gain" in item.casefold() for item in warning_texts)
-    assert all(item.source_quote in summary for item in result.diet)
-    assert all(item.source_quote in summary for item in result.warnings)
+    assert [item.text for item in result.diet] == ["Regular."]
+    assert not [item for item in result.warnings if not item.diagnostic]
 
 
 def test_continue_previous_medications_requires_explicit_source_text() -> None:

@@ -3,362 +3,287 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>medplain: discharge summary to care plan</title>
-<style>
-  :root {
-    --ink: #111827;
-    --muted: #4b5563;
-    --line: #d8dbe2;
-    --bg: #f6f7f9;
-    --ok: #15803d;
-    --ok-bg: #ecfdf3;
-    --bad: #b91c1c;
-    --bad-bg: #fef2f2;
-    --warn: #92400e;
-    --warn-bg: #fffbeb;
-  }
-  * { box-sizing: border-box; }
-  body {
-    margin: 0;
-    background: var(--bg);
-    color: var(--ink);
-    font-family: system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
-    font-size: 17px;
-    line-height: 1.5;
-  }
-  header, main { max-width: 1180px; margin: 0 auto; padding: 0 20px; }
-  header { padding-top: 28px; padding-bottom: 8px; }
-  h1 { margin: 0; font-size: 30px; letter-spacing: -0.01em; }
-  .sub { margin: 6px 0 0; color: var(--muted); }
-  .new {
-    display: inline-block;
-    margin-top: 14px;
-    font-size: 15px;
-    color: #1d4ed8;
-    text-decoration: none;
-  }
-  .new:hover { text-decoration: underline; }
-  .card {
-    background: #fff;
-    border: 1px solid var(--line);
-    border-radius: 10px;
-    padding: 18px;
-    margin: 18px 0;
-  }
-  label.field { display: block; font-weight: 600; margin-bottom: 6px; }
-  textarea {
-    width: 100%;
-    min-height: 240px;
-    padding: 12px;
-    border: 1px solid var(--line);
-    border-radius: 8px;
-    font-family: ui-monospace, "Cascadia Mono", Consolas, monospace;
-    font-size: 14px;
-    line-height: 1.45;
-    resize: vertical;
-  }
-  .row { display: flex; flex-wrap: wrap; gap: 22px; align-items: center; margin-top: 14px; }
-  .hint { color: var(--muted); font-size: 15px; }
-  button {
-    background: #1d4ed8;
-    color: #fff;
-    border: 0;
-    border-radius: 8px;
-    padding: 12px 22px;
-    font-size: 17px;
-    font-weight: 600;
-    cursor: pointer;
-  }
-  button:hover { background: #1e40af; }
-  button:disabled { background: #93a4c9; cursor: progress; }
-  .error {
-    border: 1px solid #fca5a5;
-    background: var(--bad-bg);
-    color: var(--bad);
-    border-radius: 10px;
-    padding: 14px 16px;
-    margin: 18px 0;
-  }
-  .verdict {
-    border: 1px solid var(--line);
-    border-left-width: 8px;
-    border-radius: 10px;
-    padding: 16px 18px;
-    margin: 18px 0;
-    background: #fff;
-  }
-  .verdict.ok { border-left-color: var(--ok); background: var(--ok-bg); }
-  .verdict.bad { border-left-color: var(--bad); background: var(--bad-bg); }
-  .verdict.warn { border-left-color: var(--warn); background: var(--warn-bg); }
-  .badge { font-size: 26px; font-weight: 700; letter-spacing: 0.04em; }
-  .verdict.ok .badge { color: var(--ok); }
-  .verdict.bad .badge { color: var(--bad); }
-  .verdict.warn .badge { color: var(--warn); }
-  .headline { margin: 6px 0 0; }
-  .meta { margin: 8px 0 0; color: var(--muted); font-size: 15px; }
-  .reasons { margin: 10px 0 0; padding-left: 20px; }
-  .reasons li { margin: 4px 0; }
-  .panels { display: grid; grid-template-columns: 1fr 1fr; gap: 18px; margin: 18px 0; }
-  .panel {
-    background: #fff;
-    border: 1px solid var(--line);
-    border-radius: 10px;
-    padding: 16px 18px;
-    min-width: 0;
-  }
-  .panel h2 {
-    display: flex;
-    align-items: center;
-    justify-content: space-between;
-    gap: 10px;
-    margin: 0 0 12px;
-    font-size: 20px;
-  }
-  .chip {
-    font-size: 13px;
-    font-weight: 700;
-    letter-spacing: 0.04em;
-    border-radius: 999px;
-    padding: 4px 10px;
-  }
-  .chip.ok { background: var(--ok-bg); color: var(--ok); border: 1px solid #86efac; }
-  .chip.bad { background: var(--bad-bg); color: var(--bad); border: 1px solid #fca5a5; }
-  pre.render {
-    margin: 0;
-    white-space: pre-wrap;
-    overflow-wrap: break-word;
-    font-family: ui-monospace, "Cascadia Mono", Consolas, monospace;
-    font-size: 15px;
-    line-height: 1.55;
-  }
-  pre.render.te {
-    font-family: "Nirmala UI", "Noto Sans Telugu", "Gautami", ui-monospace, monospace;
-    font-size: 16px;
-  }
-  mark.flag {
-    background: #fde68a;
-    color: #7c2d12;
-    border-bottom: 2px solid #d97706;
-    border-radius: 2px;
-    padding: 0 1px;
-  }
-  .coverage { margin: 12px 0 0; color: var(--muted); font-size: 15px; }
-  .why { margin: 10px 0 0; font-size: 15px; color: var(--bad); }
-  .review-gate { border-color: #fca5a5; background: var(--bad-bg); }
-  .review-gate button[disabled] { background: #9ca3af; cursor: not-allowed; }
-  details { margin-top: 12px; }
-  summary { cursor: pointer; color: #1d4ed8; font-size: 15px; }
-  details pre {
-    margin: 10px 0 0;
-    padding: 12px;
-    background: #f9fafb;
-    border: 1px solid var(--line);
-    border-radius: 8px;
-    font-size: 13px;
-    overflow-x: auto;
-    white-space: pre-wrap;
-  }
-  details ul { margin: 8px 0 0; padding-left: 20px; font-size: 15px; }
-  #working {
-    position: fixed;
-    inset: 0;
-    display: grid;
-    place-items: center;
-    background: rgba(246, 247, 249, 0.96);
-    z-index: 10;
-  }
-  #working[hidden] { display: none; }
-  .working-card {
-    text-align: center;
-    padding: 34px 44px;
-    background: #fff;
-    border: 1px solid var(--line);
-    border-radius: 14px;
-    box-shadow: 0 12px 34px rgba(17, 24, 39, 0.1);
-  }
-  .spinner {
-    width: 46px;
-    height: 46px;
-    margin: 0 auto 16px;
-    border: 4px solid #c7d2fe;
-    border-top-color: #1d4ed8;
-    border-radius: 50%;
-    animation: spin 0.9s linear infinite;
-  }
-  @keyframes spin { to { transform: rotate(360deg); } }
-  .working-title { font-size: 20px; font-weight: 600; margin: 0; }
-  .working-note { color: var(--muted); margin: 8px 0 0; max-width: 420px; }
-  @media (max-width: 900px) {
-    .panels { grid-template-columns: 1fr; }
-  }
-</style>
+<meta name="color-scheme" content="light">
+<meta name="theme-color" content="#faf8f3">
+<title>{% if result %}{{ result.verdict|capitalize }} · {{ result.summary_id }}{% else %}New care plan run{% endif %} · medplain</title>
+<link rel="stylesheet" href="/static/medplain.css">
 </head>
 <body>
-<header>
-  <h1>medplain</h1>
-  <p class="sub">
-    Discharge summary in, plain-language care plan out, in English and Telugu,
-    with a faithfulness check against the source.
-  </p>
-  {% if result %}<a class="new" href="/">Try another summary</a>{% endif %}
+<a class="skip" href="#main">Skip to the plan</a>
+
+<header class="masthead">
+  <div class="shell masthead__inner">
+    <div class="masthead__brand">
+      <a class="wordmark" href="/">medplain</a>
+      <span class="masthead__tag">Discharge plan verification</span>
+    </div>
+    <div class="masthead__meta">
+      {% if result and result.summary_id %}<span class="summary">SUMMARY {{ result.summary_id }}</span><span class="sep" aria-hidden="true"></span>{% endif %}
+      {% if result %}<a href="/">New summary</a>{% else %}<span>Synthetic data only</span>{% endif %}
+    </div>
+  </div>
 </header>
-<main>
-  {% if error %}
-  <div class="error">{{ error }}</div>
+
+<main id="main" class="shell">
+
+{% if error %}
+<div class="error" role="alert">{{ error }}</div>
+{% endif %}
+
+{% if result %}
+
+  {# ---- verdict band: the two states must differ without colour ---- #}
+  {% if result.reviewer and not result.review_required %}
+    {% set state = 'released' %}
+  {% elif result.verdict == 'VERIFIED' %}
+    {% set state = 'pass' %}
+  {% elif result.verdict == 'FLAGGED' %}
+    {% set state = 'hold' %}
+  {% else %}
+    {% set state = 'wait' %}
   {% endif %}
 
-  {% if result %}
-  <section class="verdict {{ 'ok' if result.verified else ('bad' if result.verdict == 'FLAGGED' else 'warn') }}">
-    <div class="badge">{{ result.verdict }}</div>
-    <p class="headline">{{ result.headline }}</p>
-    {% if result.backend %}<p class="meta">Model: {{ result.backend }}</p>{% endif %}
-    {% if result.reviewer %}
-    <p class="meta">Reviewed by {{ result.reviewer }} at {{ result.review_timestamp }}</p>
-    {% endif %}
-    {% if result.reasons %}
-    <ul class="reasons">
-      {% for reason in result.reasons %}<li>{{ reason }}</li>{% endfor %}
-    </ul>
-    {% endif %}
+  <section class="verdict verdict--{{ state }}" aria-labelledby="verdict-label">
+    <div class="verdict__stamp">
+      {% if state == 'pass' %}
+      <svg width="24" height="24" viewBox="0 0 24 24" aria-hidden="true"><rect x="1" y="1" width="22" height="22" fill="none" stroke="currentColor" stroke-width="1.5"/><path d="M6 12.2l3.9 3.9L18 7.6" fill="none" stroke="currentColor" stroke-width="2.1"/></svg>
+      {% elif state == 'released' %}
+      <svg width="24" height="24" viewBox="0 0 24 24" aria-hidden="true"><rect x="1" y="1" width="22" height="22" fill="none" stroke="currentColor" stroke-width="1.5"/><path d="M6 11.4l3.7 3.7L18 6.8" fill="none" stroke="currentColor" stroke-width="2.1"/><path d="M6 17.4h9.5" stroke="currentColor" stroke-width="1.5"/></svg>
+      {% elif state == 'hold' %}
+      <svg width="24" height="24" viewBox="0 0 24 24" aria-hidden="true"><rect x="1" y="1" width="22" height="22" fill="none" stroke="currentColor" stroke-width="1.5"/><path d="M7 12h10" stroke="currentColor" stroke-width="2.4"/></svg>
+      {% else %}
+      <svg width="24" height="24" viewBox="0 0 24 24" aria-hidden="true"><rect x="1" y="1" width="22" height="22" fill="none" stroke="currentColor" stroke-width="1.5"/><rect x="9" y="9" width="6" height="6" fill="currentColor"/></svg>
+      {% endif %}
+      <p class="verdict__label" id="verdict-label">
+        {% if state == 'pass' %}Verified{% elif state == 'released' %}Reviewed{% elif state == 'hold' %}Awaiting review{% else %}No plan to check{% endif %}
+        <small>{% if state == 'pass' %}Ready for the patient{% elif state == 'released' %}Released by {{ result.reviewer }}{% elif state == 'hold' %}Held from the patient{% else %}Extraction failed{% endif %}</small>
+      </p>
+    </div>
+    <div class="verdict__body">
+      <p class="verdict__headline">{{ result.headline }}</p>
+      <dl class="facts">
+        {% if state == 'released' %}
+        <div><dt>Checker verdict</dt><dd>{{ result.verdict }}</dd></div>
+        <div><dt>Unresolved claims</dt><dd>{{ result.review_flags|length }}</dd></div>
+        {% elif state == 'hold' %}
+        <div><dt>Unresolved claims</dt><dd>{{ result.review_flags|length }}</dd></div>
+        {% endif %}
+        {% if result.panels %}<div><dt>Languages</dt><dd>{{ result.panels|length }}</dd></div>{% endif %}
+        {% if result.backend %}<div><dt>Model</dt><dd>{{ result.backend }}</dd></div>{% endif %}
+        {% if result.summary_id %}<div><dt>Summary</dt><dd>{{ result.summary_id }}</dd></div>{% endif %}
+        {% if result.generated_at %}<div><dt>Generated</dt><dd>{{ result.generated_at }}</dd></div>{% endif %}
+      </dl>
+      {% if state == 'hold' and result.review_required %}
+      <p class="band-link"><a href="#gate">Read the unresolved claims and record the review</a></p>
+      {% endif %}
+      {% if result.reasons and state == 'wait' %}
+      <ol class="reasons">
+        {% for reason in result.reasons %}<li><span class="n" aria-hidden="true">{{ '%02d'|format(loop.index) }}</span><span>{{ reason }}</span></li>{% endfor %}
+      </ol>
+      {% endif %}
+    </div>
   </section>
+
+  {# ---- the gate opening: only on the page reached by recording a review ---- #}
+  {% if result.reviewer %}
+  <section class="review-record gate-open" aria-label="Review record">
+    <svg width="18" height="18" viewBox="0 0 24 24" aria-hidden="true" style="margin-top:2px"><rect x="1" y="1" width="22" height="22" fill="none" stroke="currentColor" stroke-width="1.6"/><path d="M6 12.2l3.9 3.9L18 7.6" fill="none" stroke="currentColor" stroke-width="2.2"/></svg>
+    <div>
+      <p class="stamp-line">Review recorded · gate open</p>
+      <p>Reviewed by {{ result.reviewer }} at <time class="mono" datetime="{{ result.review_timestamp }}">{{ result.review_timestamp }}</time>{% if result.review_note %}. Note: {{ result.review_note }}{% endif %}</p>
+    </div>
+  </section>
+  {% endif %}
 
   {% if result.panels %}
   <div class="panels">
     {% for panel in result.panels %}
-    <section class="panel">
-      <h2>
-        <span>{{ panel.title }}</span>
-        <span class="chip {{ 'ok' if panel.verified else 'bad' }}">
-          {{ 'VERIFIED' if panel.verified else 'FLAGGED' }}
+    <section class="panel panel--{{ 'pass' if panel.verified else 'hold' }}" lang="{{ panel.lang }}">
+      <header class="panel__head">
+        <h2 class="panel__title">{{ panel.title }}<span>{{ 'EN' if panel.lang == 'en' else 'TE' }}</span></h2>
+        <span class="chip">
+          {% if panel.verified %}
+          <svg width="11" height="11" viewBox="0 0 24 24" aria-hidden="true"><path d="M3 12.6l5.4 5.4L21 5" fill="none" stroke="currentColor" stroke-width="3.4"/></svg>
+          VERIFIED
+          {% else %}
+          <svg width="11" height="11" viewBox="0 0 24 24" aria-hidden="true"><path d="M5 12h14" stroke="currentColor" stroke-width="3.6"/></svg>
+          FLAGGED
+          {% endif %}
         </span>
-      </h2>
-      <pre class="render {{ 'te' if panel.lang == 'te' else '' }}" lang="{{ panel.lang }}">{{ panel.body_html|safe }}</pre>
-      <p class="coverage">{{ panel.coverage }}</p>
-      {% if not panel.verified %}
-      <p class="why"><strong>Why:</strong> {{ panel.status }}</p>
-      {% endif %}
-      {% if panel.unused_segments %}
-      <details>
-        <summary>{{ panel.unused_segments|length }} instruction-bearing source segments not used</summary>
-        <ul>
-          {% for segment in panel.unused_segments %}<li>{{ segment }}</li>{% endfor %}
-        </ul>
-      </details>
-      {% endif %}
-      {% if panel.clinical_history_segments %}
-      <details>
-        <summary>Clinical history, not shown ({{ panel.clinical_history_segments|length }} {{ 'segment' if panel.clinical_history_segments|length == 1 else 'segments' }})</summary>
-        <ul>
-          {% for segment in panel.clinical_history_segments %}<li>{{ segment }}</li>{% endfor %}
-        </ul>
-      </details>
-      {% endif %}
+      </header>
+      <div class="panel__body">
+        <pre class="plan{{ ' plan--te' if panel.lang == 'te' else '' }}">{{ panel.body_html|safe }}</pre>
+      </div>
+      <footer class="panel__foot">
+        <p class="coverage">{{ panel.coverage }}</p>
+        {% if not panel.verified %}
+        <p class="why"><strong>Why</strong><span aria-hidden="true">·</span> {{ panel.status }}</p>
+        {% endif %}
+        {% if panel.unused_segments %}
+        <details>
+          <summary>{{ panel.unused_segments|length }} instruction-bearing source segments not used<span class="count">UNUSED</span></summary>
+          <div class="disclosure-body">
+            <ul>{% for segment in panel.unused_segments %}<li>{{ segment }}</li>{% endfor %}</ul>
+          </div>
+        </details>
+        {% endif %}
+        {% if panel.clinical_history_segments %}
+        <details>
+          <summary>Clinical history, not shown ({{ panel.clinical_history_segments|length }} {{ 'segment' if panel.clinical_history_segments|length == 1 else 'segments' }})<span class="count">WITHHELD</span></summary>
+          <div class="disclosure-body">
+            <ul>{% for segment in panel.clinical_history_segments %}<li>{{ segment }}</li>{% endfor %}</ul>
+          </div>
+        </details>
+        {% endif %}
+      </footer>
     </section>
     {% endfor %}
   </div>
   {% endif %}
 
-  {% if result.plan_json %}
-  <details class="card">
-    <summary>Structured care plan (JSON)</summary>
-    <pre>{{ result.plan_json }}</pre>
-  </details>
-  {% endif %}
   {% if result.review_required %}
-  <section class="card review-gate">
-    <h2>Human review required before download</h2>
-    <p>The plan is flagged. Review these items before enabling the patient-facing download:</p>
-    <ul class="reasons">
-      {% for flag in result.review_flags %}<li>{{ flag }}</li>{% endfor %}
-    </ul>
-    <form method="post" action="/review">
-      <input type="hidden" name="review_token" value="{{ result.review_token }}">
-      <label class="field" for="reviewer">Reviewer name</label>
-      <input id="reviewer" name="reviewer" required maxlength="200">
-      <label class="field" for="review-note">Review note</label>
-      <textarea id="review-note" name="note" required maxlength="2000"
-        placeholder="What did you check or correct?"></textarea>
-      <div class="row">
-        <button type="submit">Record review and enable download</button>
-        <button type="button" disabled>Download disabled until reviewed</button>
-      </div>
-    </form>
+  <section class="gate" id="gate" aria-labelledby="gate-title">
+    <div class="gate__head">
+      <p class="label">Gate · {{ result.review_flags|length }} unresolved</p>
+      <h2 id="gate-title">Human review required before download</h2>
+      <p>The plan is written, but it has not been cleared. Nothing patient-facing leaves this page until a named clinician records what they checked.</p>
+    </div>
+    <div class="gate__body">
+      <ol class="reasons">
+        {% for flag in result.review_flags %}<li><span class="n" aria-hidden="true">{{ '%02d'|format(loop.index) }}</span><span>{{ flag }}</span></li>{% endfor %}
+      </ol>
+      <form class="gate__form" method="post" action="/review">
+        <input type="hidden" name="review_token" value="{{ result.review_token }}">
+        <div class="field-row">
+          <div class="field">
+            <label for="reviewer">Reviewer name</label>
+            <input id="reviewer" name="reviewer" type="text" required maxlength="200" autocomplete="name">
+          </div>
+          <div class="field">
+            <label for="review-note">Review note</label>
+            <textarea id="review-note" name="note" required maxlength="2000" placeholder="What did you check or correct against the source?"></textarea>
+          </div>
+        </div>
+        <div class="gate__actions">
+          <button class="btn" type="submit">Record review and enable download</button>
+          <span class="locked">
+            <svg width="12" height="12" viewBox="0 0 24 24" aria-hidden="true"><path d="M7 10V7.5a5 5 0 0 1 10 0V10" fill="none" stroke="currentColor" stroke-width="2"/><rect x="4" y="10" width="16" height="11" fill="none" stroke="currentColor" stroke-width="2"/></svg>
+            Download disabled until reviewed
+          </span>
+        </div>
+        <p class="gate__note">The name and note are written to the review log with a timestamp. The PDF carries the same attribution.</p>
+      </form>
+    </div>
   </section>
   {% endif %}
+
   {% if result.fridge_sheet_data_uri %}
-  <p class="card">
-    <a class="new" href="{{ result.fridge_sheet_data_uri }}" download="medplain-fridge-sheet.pdf">
+  <section class="export{{ ' gate-unlock' if result.reviewer else '' }}">
+    <div>
+      <p class="what">One-page fridge sheet</p>
+      <p class="who">{{ 'Cleared by ' ~ result.reviewer if result.reviewer else 'Cleared by the faithfulness check' }} · PDF, one page</p>
+    </div>
+    <a class="btn" href="{{ result.fridge_sheet_data_uri }}" download="medplain-fridge-sheet.pdf">
+      <svg width="14" height="14" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3v12m0 0l-4.5-4.5M12 15l4.5-4.5M4 19h16" fill="none" stroke="currentColor" stroke-width="2"/></svg>
       Download the one-page fridge sheet (PDF)
     </a>
-  </p>
+  </section>
+  {% endif %}
+
+  {% if result.plan_json %}
+  <details>
+    <summary>Structured care plan<span class="count">JSON</span></summary>
+    <div class="disclosure-body"><pre>{{ result.plan_json }}</pre></div>
+  </details>
   {% endif %}
 
   {% if result.raw_model_output %}
-  <details class="card">
-    <summary>Raw model output</summary>
-    <pre>{{ result.raw_model_output }}</pre>
+  <details>
+    <summary>Raw model output, shown instead of a plan<span class="count">UNVALIDATED</span></summary>
+    <div class="disclosure-body"><pre>{{ result.raw_model_output }}</pre></div>
   </details>
   {% endif %}
 
-  <details class="card">
-    <summary>Source summary</summary>
-    <pre>{{ source_text }}</pre>
+  <details>
+    <summary>Source discharge summary<span class="count">{{ source_text.split()|length }} WORDS</span></summary>
+    <div class="disclosure-body"><pre>{{ source_text }}</pre></div>
   </details>
-  {% else %}
-  <form class="card" id="run-form" method="post" action="/run" enctype="multipart/form-data">
-    <label class="field" for="summary">Discharge summary</label>
-    <textarea id="summary" name="summary" placeholder="Paste the discharge summary text here.">{{ source_text }}</textarea>
-    <div class="row">
-      <div>
-        <label class="field" for="upload">Or upload a .txt file</label>
-        <input id="upload" type="file" name="upload" accept=".txt,text/plain">
+
+{% else %}
+
+  <div class="intake">
+    <div class="intake__lead">
+      <p class="label">New run</p>
+      <h1>Discharge summary in. Checked plan out.</h1>
+      <p class="lede">Paste the discharge summary. The page returns the English and Telugu plan side by side, with every number and safety line traced back to the source.</p>
+      <ul class="intake__rules">
+        <li><span class="n">01</span><span>A plan that cannot be proved against the summary is held, not printed.</span></li>
+        <li><span class="n">02</span><span>A held plan needs a named clinician's review before the PDF unlocks.</span></li>
+        <li><span class="n">03</span><span>Medicines are parsed by rule; the model only writes the prose and the Telugu.</span></li>
+      </ul>
+    </div>
+
+    <form class="form" id="run-form" method="post" action="/run" enctype="multipart/form-data">
+      <div class="field">
+        <div class="field__head">
+          <label for="summary">Discharge summary</label>
+          <span class="help">Plain text, up to 200 KB</span>
+        </div>
+        <textarea id="summary" name="summary" spellcheck="false" placeholder="Paste the discharge summary text here.">{{ source_text }}</textarea>
       </div>
-      <div>
-        <label class="hint">
-          <input type="checkbox" name="translate" value="1" {% if translate %}checked{% endif %}>
-          Translate free text to Telugu (slower, more model calls)
-        </label>
+      <div class="field-row">
+        <div class="field">
+          <label for="upload">Or upload a .txt file</label>
+          <input id="upload" type="file" name="upload" accept=".txt,text/plain">
+        </div>
+        <div class="field">
+          <span class="label" aria-hidden="true">Options</span>
+          <label class="check" for="translate">
+            <input id="translate" type="checkbox" name="translate" value="1" {% if translate %}checked{% endif %}>
+            <span>Translate free text to Telugu. Slower, more model calls, and the patient's read.</span>
+          </label>
+        </div>
+      </div>
+      <div class="actions">
+        <button class="btn" id="go" type="submit">Build the care plan</button>
+        <p class="help">A cold run takes 20 seconds to over a minute. The page shows each stage while it works.</p>
+      </div>
+    </form>
+  </div>
+
+  {# ---- the run sheet: on stage for a cold run ---- #}
+  <section class="run" id="run-sheet" hidden aria-labelledby="run-title">
+    <div class="run__clock-wrap">
+      <p class="label" id="run-title">Run in progress</p>
+      <p class="help" id="run-source">Pasted summary</p>
+      <p class="run__clock"><span id="elapsed">0:00</span><small>Elapsed</small></p>
+      <div class="run__meter" aria-hidden="true"><span id="meter"></span></div>
+      <p class="help" id="run-status" aria-live="polite">Starting.</p>
+    </div>
+    <div>
+      <ol class="run__stages" id="stages">
+        <li class="stage" data-state="pending"><span class="stage__n">01</span><span class="stage__name">Reading the summary</span><span class="stage__state">Waiting</span></li>
+        <li class="stage" data-state="pending"><span class="stage__n">02</span><span class="stage__name">Extracting medicines</span><span class="stage__state">Waiting</span></li>
+        <li class="stage" data-state="pending"><span class="stage__n">03</span><span class="stage__name">Writing the plan</span><span class="stage__state">Waiting</span></li>
+        <li class="stage" data-state="pending" data-optional="translate"><span class="stage__n">04</span><span class="stage__name">Translating to Telugu</span><span class="stage__state">Waiting</span></li>
+        <li class="stage" data-state="pending"><span class="stage__n">05</span><span class="stage__name">Checking against the source</span><span class="stage__state">Waiting</span></li>
+      </ol>
+      <div class="run__notes">
+        <p><strong>The server returns the whole plan at the end.</strong> These stages advance on a timer; they are the pipeline's steps, not a live feed.</p>
+        <p>Keep this tab open. Submit stays disabled so the same summary cannot run twice.</p>
       </div>
     </div>
-    <div class="row">
-      <button id="go" type="submit">Build the care plan</button>
-      <span class="hint">A run usually takes 30 to 90 seconds on a hosted model.</span>
-    </div>
-  </form>
-  {% endif %}
+  </section>
+
+{% endif %}
+
+<footer class="colophon">
+  <span>medplain · the faithfulness check reports, it never fixes</span>
+  <span>Synthetic demonstration data only</span>
+</footer>
+
 </main>
 
-<div id="working" hidden>
-  <div class="working-card">
-    <div class="spinner"></div>
-    <p class="working-title">Building the care plan</p>
-    <p class="working-note">
-      Extracting the plan, translating, rendering both languages and checking
-      every number. <span id="elapsed">0s</span>
-    </p>
-  </div>
-</div>
-
-<script>
-  (function () {
-    var form = document.getElementById("run-form");
-    var overlay = document.getElementById("working");
-    var clock = document.getElementById("elapsed");
-    var button = document.getElementById("go");
-    if (!form || !overlay) return;
-    form.addEventListener("submit", function () {
-      overlay.hidden = false;
-      if (button) button.disabled = true;
-      var started = Date.now();
-      setInterval(function () {
-        if (clock) clock.textContent = Math.round((Date.now() - started) / 1000) + "s";
-      }, 500);
-    });
-    window.addEventListener("pageshow", function () {
-      overlay.hidden = true;
-      if (button) button.disabled = false;
-    });
-  })();
-</script>
+<script src="/static/medplain.js" defer></script>
 </body>
 </html>

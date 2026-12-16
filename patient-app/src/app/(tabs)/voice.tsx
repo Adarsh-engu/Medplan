@@ -16,6 +16,7 @@ import {
 } from '@/hooks/useCurrentPatientBundle';
 import { useSession } from '@/state/SessionContext';
 import { planTextInLanguage } from '@/hooks/planLanguage';
+import { fonts } from '@/theme';
 
 export default function VoiceScreen() {
   const { currentUser, reviews } = useSession();
@@ -31,7 +32,7 @@ export default function VoiceScreen() {
     return (
       <PatientScreen title="Voice">
         <Card>
-          <Text style={textStyles.body}>No patient plan is selected.</Text>
+          <Text style={textStyles.body}>No plan to display.</Text>
         </Card>
       </PatientScreen>
     );
@@ -105,13 +106,14 @@ export default function VoiceScreen() {
 const styles = StyleSheet.create({
   button: {
     alignItems: 'center',
-    padding: 15,
-    borderRadius: 12,
+    paddingVertical: 15,
+    borderRadius: 2,
     backgroundColor: colors.accent,
   },
   buttonText: {
-    color: '#FFFFFF',
+    color: colors.onAccent,
+    fontFamily: fonts.sans,
     fontSize: 16,
-    fontWeight: '700',
+    fontWeight: '600',
   },
 });

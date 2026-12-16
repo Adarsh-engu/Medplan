@@ -16,6 +16,7 @@ import html
 import re
 import secrets
 from dataclasses import dataclass, field
+from datetime import datetime
 from pathlib import Path
 from typing import Any, Literal, Sequence
 
@@ -23,6 +24,7 @@ from dotenv import load_dotenv
 from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import HTMLResponse
+from fastapi.staticfiles import StaticFiles
 from fastapi.templating import Jinja2Templates
 from pydantic import BaseModel, ConfigDict, Field, field_validator
 from starlette.concurrency import run_in_threadpool
@@ -42,9 +44,11 @@ from medplain.translate_te import translate_plan_items, translation_review_reaso
 MAX_UPLOAD_BYTES = 200_000
 PROJECT_ROOT = Path(__file__).resolve().parents[2]
 TEMPLATE_DIR = Path(__file__).resolve().parent / "templates"
+STATIC_DIR = Path(__file__).resolve().parent / "static"
 
 templates = Jinja2Templates(directory=str(TEMPLATE_DIR))
 app = FastAPI(title="medplain")
+app.mount("/static", StaticFiles(directory=str(STATIC_DIR)), name="static")
 app.add_middleware(
     CORSMiddleware,
     allow_origins=["*"],
@@ -133,6 +137,8 @@ class RunResult:
     review_token: str = ""
     reviewer: str = ""
     review_timestamp: str = ""
+    review_note: str = ""
+    generated_at: str = ""
     english_plan: str = ""
     telugu_plan: str = ""
     timetable: list[dict[str, Any]] = field(default_factory=list)
@@ -317,6 +323,7 @@ def run_pipeline(source_text: str, translate: bool = True) -> RunResult:
         review_flags=flags,
         reviewer=review_record.reviewer if review_record is not None else "",
         review_timestamp=review_record.timestamp if review_record is not None else "",
+        generated_at=datetime.now().strftime("%d %b %Y, %H:%M"),
         english_plan=english_text,
         telugu_plan=telugu_text,
         timetable=build_timetable(result),
@@ -470,6 +477,7 @@ async def submit_review(request: Request) -> HTMLResponse:
     pending.result.review_required = False
     pending.result.reviewer = record.reviewer
     pending.result.review_timestamp = record.timestamp
+    pending.result.review_note = note.strip()
     pending.result.fridge_sheet_data_uri = "data:application/pdf;base64," + base64.b64encode(
         fridge_pdf
     ).decode("ascii")
