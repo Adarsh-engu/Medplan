@@ -5,7 +5,7 @@ from types import SimpleNamespace
 import pytest
 from reportlab.platypus import Paragraph, Table
 
-from medplain import review
+from medplain import fridge_sheet, review
 from medplain.fridge_sheet import (
     _build_pdf,
     _follow_up_line,
@@ -175,6 +175,31 @@ def test_twelve_medicines_fit_on_one_a4_page(tmp_path, monkeypatch) -> None:
     assert pdf.startswith(b"%PDF-")
     assert len(re.findall(rb"/Type\s*/Page\b", pdf)) == 1
     assert bilingual_page_count == 1
+
+
+def test_fridge_pdf_uses_bundled_font_without_host_fonts(tmp_path, monkeypatch) -> None:
+    plan, source = _plan_with_medicines()
+    monkeypatch.setenv("WINDIR", str(tmp_path / "no-system-fonts"))
+    monkeypatch.setattr(review, "REVIEW_LOG_PATH", tmp_path / "reviews.jsonl")
+    monkeypatch.setattr(review, "PENDING_REVIEW_PATH", tmp_path / "pending.jsonl")
+    with monkeypatch.context() as font_registry:
+        font_registry.setattr(fridge_sheet.pdfmetrics, "getRegisteredFontNames", lambda: [])
+        fridge_sheet._register_fonts.cache_clear()
+        assert fridge_sheet._register_fonts() == ("MedplainTelugu", "MedplainTeluguBold")
+
+    pdf = build_fridge_sheet_pdf(plan, source, "H2S-SYNTHETIC")
+
+    assert pdf.startswith(b"%PDF-")
+    assert fridge_sheet._TELUGU_FONT_PATH.is_file()
+    assert fridge_sheet._TELUGU_BOLD_FONT_PATH.is_file()
+
+
+def test_missing_bundled_font_has_a_clear_error(tmp_path, monkeypatch) -> None:
+    monkeypatch.setattr(fridge_sheet, "_TELUGU_FONT_PATH", tmp_path / "missing.ttf")
+    fridge_sheet._register_fonts.cache_clear()
+
+    with pytest.raises(RuntimeError, match="bundled Telugu font is missing"):
+        fridge_sheet._register_fonts()
 
 
 def test_fridge_export_requires_review_for_a_flagged_plan(

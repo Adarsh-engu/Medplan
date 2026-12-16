@@ -1,141 +1,204 @@
 # medplain
 
-`medplain` provides Pydantic schemas for representing care plans extracted from
-hospital discharge summaries. Every extracted item includes a source quote that
-must exactly match a substring of the original summary.
+`medplain` extracts patient care plans from hospital discharge summaries. Each
+structured fact is tied to a verbatim source quote, and generated patient-facing
+plans are checked for faithfulness before export. A flagged plan requires a
+named human review before its human-facing artifacts can be exported.
 
-## Requirements
+The project contains a Python extraction pipeline and FastAPI app, plus an
+Expo/React Native patient demo in `patient-app/`. Use synthetic or properly
+authorized data; this prototype is not a substitute for clinical judgment.
 
-- Python 3.11+
+## Requirements and setup
 
-## Install
+- Python 3.11 or newer
+- Node.js and npm for the Expo patient app
+- An OpenAI-compatible local model, or credentials for a configured cloud model provider
+- The organiser data pack, if exporting or scoring organiser submissions
 
-```bash
-python -m pip install -e ".[dev]"
+Create a virtual environment and install the Python development and web
+dependencies from the repository root:
+
+```powershell
+py -3.11 -m venv .venv
+.\.venv\Scripts\Activate.ps1
+python -m pip install --upgrade pip
+python -m pip install -e ".[dev,web]"
+Copy-Item .env.example .env
 ```
 
-## Validate a care plan
+Edit `.env` before using a hosted model. Do not commit API keys.
 
-Pass the original summary text in Pydantic's validation context as `source_text`.
-Validation fails if a quote is missing, is not a string, or is not a verbatim
-substring of that text.
+## Organiser data pack
+
+Download and extract the organiser-provided pack separately; it is not stored
+in this repository. Set `H2_DATA_DIR` in `.env` to the **pack root directory**,
+the directory that contains a `data` subdirectory. For example:
+
+```dotenv
+H2_DATA_DIR=D:/datasets/H2_Discharge_Summary_to_Care_Plan
+```
+
+The configured directory must contain `data/dev_ids.csv`,
+`data/test_ids.csv`, `data/summaries/`, and `data/drug_reference.csv`.
+`H2_DATA_DIR` must not point directly at the `data` subdirectory. If it is
+unset, the application looks for `data/H2_Discharge_Summary_to_Care_Plan`
+under the repository root.
+
+The pack is read locally and is excluded from Git. Keep it private and follow
+the organiser's data-handling rules.
+
+## Model configuration
+
+The web app and CLI use the provider router configured in `.env`:
+
+- `LLM_PROVIDER_ORDER`: ordered provider list, normally `gemini,groq`
+- `GEMINI_API_KEYS`: one or more comma-separated Gemini API keys
+- `GROQ_API_KEY`: Groq API key
+- `GEMINI_BASE_URL`, `GEMINI_MODEL`, `GROQ_BASE_URL`, `GROQ_MODEL`: extraction provider endpoints and models
+- `GEMINI_TRANSLATE_MODEL`, `GROQ_TRANSLATE_MODEL`: translation models
+
+Use `.env.example` as the complete variable template. For direct calls to
+`extract_care_plan`, `LLM_BASE_URL` and `LLM_MODEL` select an OpenAI-compatible
+backend; defaults are Ollama at `http://localhost:11434/v1` and
+`llama3.1:8b`. Set `LLM_API_KEY` or `OPENAI_API_KEY` if that backend needs a
+key. Configure only the provider credentials you intend to use.
+
+## Run the extraction pipeline
+
+Run a sample summary from the repository root:
+
+```powershell
+python -m medplain run samples\discharge_001.txt
+python -m medplain run samples\discharge_001.txt --lang te --translate
+python -m medplain run samples\discharge_001.txt --lang te --translate --fridge output\fridge.pdf
+```
+
+The command prints the structured plan, patient-facing rendering, and
+faithfulness report. `--debug` prints the raw diagnosis-model response.
+Translation is requested only when both `--lang te` and `--translate` are
+specified. Translations that fail validation fall back to source text and are
+marked for review; Telugu output should be reviewed by a fluent speaker before
+clinical use.
+
+The Python API can also validate a `CarePlan` directly. Pass the original
+summary through Pydantic's validation context as `source_text`; every
+`source_quote` must be a verbatim substring:
 
 ```python
 from medplain.schema import CarePlan
 
-summary = "The patient should take metformin 500 mg twice daily with food."
-plan = CarePlan.model_validate(
-    {
-        "diagnosis_summary": {
-            "text": "Type 2 diabetes mellitus.",
-            "source_quote": "Type 2 diabetes mellitus.",
-        },
-        "medications": [
-            {
-                "name": "metformin",
-                "dose": "500 mg",
-                "frequency": "twice daily",
-                "duration_days": None,
-                "with_food": True,
-                "source_quote": "metformin 500 mg twice daily with food",
-            }
-        ],
-        "warnings": [],
-        "follow_ups": [],
-        "lifestyle_advice": [],
-    },
-    context={"source_text": summary},
-)
+plan = CarePlan.model_validate(data, context={"source_text": summary})
 ```
 
-Run tests and lint:
+## Human review
 
-```bash
-pytest
-ruff check .
-```
-
-The synthetic discharge summary used by regression tests is
-`tests/fixtures/discharge_001.txt`; its patient and hospital are invented.
-
-## Telugu rendering
-
-Use `python -m medplain run tests/fixtures/discharge_001.txt --lang te` to print both
-the English and Telugu renderings. Translation uses one JSON-array completion for
-all uncached strings in the plan, with per-string fallback if the batch response
-is malformed. Successful translations are cached in `.cache/translate/`.
-`GEMINI_TRANSLATE_MODEL` defaults to `gemini-3.5-flash-lite` and
-`GROQ_TRANSLATE_MODEL` defaults to `llama-3.1-8b-instant`; set either variable in
-`.env` to override that provider's translation model. Translation requests use
-a 25-second read timeout. Each CLI run reports translation model calls and
-translation-cache hits.
-
-Unsupported or unverified translations fall back to source text and mark the
-Telugu result for review; a machine-translated line is not automatically
-clinically verified.
-
-Every Telugu string must be reviewed by a native speaker before use.
-
-## Extract with an LLM
-
-`extract_care_plan` uses an OpenAI-compatible chat completions API. By default,
-it connects to Ollama at `http://localhost:11434/v1` with model `llama3.1:8b`.
-Set `LLM_BASE_URL` and `LLM_MODEL` to use another compatible backend; set
-`LLM_API_KEY` (or `OPENAI_API_KEY`) when the backend requires a key.
-
-```python
-from medplain.planner import NeedsReview, extract_care_plan
-
-result = extract_care_plan(summary)
-if isinstance(result, NeedsReview):
-    print(result.raw_model_output)
-else:
-    print(result.model_dump())
-```
-
-Invalid model output is retried once. If it still fails validation, the planner
-returns `NeedsReview` with the final raw model output.
-
-The CLI and web app use the Gemini/Groq provider router. Configure
-`LLM_PROVIDER_ORDER`, provider API keys, endpoints, and extraction models in
-`.env` using `.env.example` as a template. Provider-specific translation models
-are configurable with `GEMINI_TRANSLATE_MODEL` and `GROQ_TRANSLATE_MODEL`.
-The competition pack is read from `H2_DATA_DIR` in `.env`, defaulting to
-`data/H2_Discharge_Summary_to_Care_Plan`; organiser data stays local and ignored by Git.
-
-## Organizer submissions
-
-Export dev predictions to a separate file, or create the test submission at the
-organizer's default path:
-
-```bash
-python -m medplain submit --split dev --out dev_predictions.jsonl
-python -m medplain submit --split test
-python -m medplain submit --check --file submission/H2_predictions.jsonl
-```
-
-The checker defaults to the test ID list; pass `--split dev` to check a dev
-export. Every requested ID is written once. A summary that fails extraction or
-translation receives a minimal valid prediction so the batch continues.
-
-## Web interface
-
-Install the web dependencies on Windows (or any supported platform):
+The faithfulness gate prevents a flagged plan from reaching patient-facing
+exports until someone records a named review and note. Record a review with the
+summary ID and flags printed by the run:
 
 ```powershell
-python -m pip install -e ".[dev,web]"
+python -m medplain review --id H2S-EXAMPLE --reviewer "Reviewer Name" --note "Checked against the source summary."
 ```
 
-Start the local app with this exact command:
+Review records are stored in the local `reviews.jsonl` sidecar, separate from
+the scored submission JSONL. The web interface also provides a review form for
+flagged runs.
+
+## Web app and JSON API
+
+Start the FastAPI app on all network interfaces:
 
 ```powershell
-python -m uvicorn medplain.web:app --host 0.0.0.0 --port 8000 --reload
+python -m uvicorn medplain.web:app --host 0.0.0.0 --port 8000
 ```
 
-Open `http://localhost:8000` in your browser, or use this computer's LAN IP on
-a phone connected to the same Wi-Fi. The form accepts pasted text or a `.txt`
-upload and shows English and Telugu results, coverage, and the final verdict.
+Or run `run_web.cmd` on Windows. Open `http://localhost:8000` on this computer.
+To connect from a phone on the same trusted Wi-Fi, use the computer's LAN IP,
+for example `http://192.168.1.20:8000`. The API allows cross-origin requests;
+the endpoint is unauthenticated, so use it only on a trusted network and do
+not expose it to the internet.
+
 `POST /api/plan` accepts JSON with `language` (`en` or `te`), `diagnosis`, and
-`discharge_summary`; verified responses include both plans, the timetable, and
-the fridge-sheet PDF data URI. Flagged responses include reasons and omit those
-artifacts. Configure provider credentials and models in `.env`.
+`discharge_summary`. It reuses the extraction, rendering, and faithfulness
+pipeline. A verified response contains the English plan, Telugu plan,
+timetable, and fridge-sheet PDF data URI. A flagged response contains the
+faithfulness status and flag reasons, and omits those human-facing artifacts.
+The diagnosis is request metadata; extraction is grounded in the discharge
+summary.
+
+Example request:
+
+```json
+{
+  "language": "te",
+  "diagnosis": "Type 2 diabetes",
+  "discharge_summary": "Synthetic discharge summary text..."
+}
+```
+
+## Patient app
+
+The Expo Router app is under `patient-app/`. Install dependencies and start
+Expo:
+
+```powershell
+Set-Location patient-app
+npm install
+npx expo start
+```
+
+The app has four local demo accounts and Plan, Timetable, Fridge sheet, and
+Voice tabs. Bundled patients use local sample plans. Clinician-created
+patients call `POST /api/plan`; for a phone demo, run the backend on the same
+Wi-Fi and set the API URL before starting Expo:
+
+```powershell
+$env:EXPO_PUBLIC_MEDPLAIN_API_URL = 'http://192.168.1.20:8000'
+npx expo start
+```
+
+Use your computer's LAN IP instead of the example address. Demo-account
+selection is not API authentication. Use synthetic data only.
+
+## Tests and lint
+
+From the repository root:
+
+```powershell
+pytest
+python -m ruff check .
+```
+
+The regression summary fixture is `tests/fixtures/discharge_001.txt`. The
+standalone synthetic diabetes sample is `samples/discharge_001.txt`.
+
+## Produce and validate an organiser submission
+
+Export the test split to the default `submission/H2_predictions.jsonl`, or
+write a separate development export:
+
+```powershell
+python -m medplain submit --split test
+python -m medplain submit --split dev --out dev_predictions.jsonl
+python -m medplain submit --check --file submission/H2_predictions.jsonl
+python -m medplain submit --check --split dev --file dev_predictions.jsonl
+```
+
+The scored prediction JSONL retains the organiser's required keys; review
+records are kept separately. A summary that fails processing is **skipped**,
+not replaced with a minimal prediction. Its ID and reason are appended to the
+matching `.failures.jsonl` sidecar (for example,
+`submission/H2_predictions.failures.jsonl`), and the command exits nonzero.
+The prediction file is then short and cannot pass the full submission check.
+After resolving transient model or data errors, resume the same export:
+
+```powershell
+python -m medplain submit --split test --resume
+```
+
+`--resume` preserves completed prediction rows and retries IDs that are still
+missing. Repeat it until the command completes without failures, then run
+`submit --check`. Avoid starting a fresh export if you intend to preserve
+completed rows; a run without `--resume` starts those output files over.
+Optional controls include `--limit`, `--sleep`, and `--strict`.

@@ -3,33 +3,17 @@
 from __future__ import annotations
 
 import argparse
+import importlib
 import json
 import re
 import sys
 from pathlib import Path
 from typing import Any
 
-sys.dont_write_bytecode = True
-ROOT = Path(__file__).resolve().parents[2]
-APP = Path(__file__).resolve().parents[1]
-sys.path.insert(0, str(ROOT / "src"))
-
 from dotenv import load_dotenv
 
-load_dotenv(ROOT / ".env", override=False)
-
-from medplain.check import check_faithfulness
-from medplain.fridge_sheet import build_fridge_sheet_pdf, medicine_time_cells
-from medplain.model import create_model_client
-from medplain.planner import NeedsReview, extract_care_plan
-from medplain.render_english import render_english
-from medplain.render_telugu import render_telugu
-from medplain.schema import CarePlan
-from medplain.translate_te import translate_plan_items, translation_review_reasons
-from medplain import model, review, translate_te
-
-model.GEMINI_CACHE_DIR = APP / ".cache" / "gemini"
-translate_te.TRANSLATION_CACHE_DIR = APP / ".cache" / "translate"
+ROOT = Path(__file__).resolve().parents[2]
+APP = Path(__file__).resolve().parents[1]
 
 DATA_DIR = APP / "src" / "data"
 ASSET_DIR = APP / "assets" / "fridge-sheets"
@@ -72,8 +56,63 @@ See the surgical clinic in 1 week for a wound check.
 
 PATIENT_B_SOURCE = ROOT / "samples" / "discharge_001.txt"
 
+check_faithfulness: Any = None
+build_fridge_sheet_pdf: Any = None
+medicine_time_cells: Any = None
+create_model_client: Any = None
+NeedsReview: Any = ()
+extract_care_plan: Any = None
+render_english: Any = None
+render_telugu: Any = None
+review: Any = None
+translate_plan_items: Any = None
+translation_review_reasons: Any = None
 
-def _timetable(plan: CarePlan) -> list[dict[str, Any]]:
+
+def _configure_pipeline() -> None:
+    global check_faithfulness
+    global build_fridge_sheet_pdf
+    global medicine_time_cells
+    global create_model_client
+    global NeedsReview
+    global extract_care_plan
+    global render_english
+    global render_telugu
+    global review
+    global translate_plan_items
+    global translation_review_reasons
+
+    sys.dont_write_bytecode = True
+    source_path = str(ROOT / "src")
+    if source_path not in sys.path:
+        sys.path.insert(0, source_path)
+    load_dotenv(ROOT / ".env", override=False)
+
+    check = importlib.import_module("medplain.check")
+    fridge_sheet = importlib.import_module("medplain.fridge_sheet")
+    model = importlib.import_module("medplain.model")
+    planner = importlib.import_module("medplain.planner")
+    render_english = importlib.import_module("medplain.render_english")
+    render_telugu = importlib.import_module("medplain.render_telugu")
+    review = importlib.import_module("medplain.review")
+    translate_te = importlib.import_module("medplain.translate_te")
+
+    model.GEMINI_CACHE_DIR = APP / ".cache" / "gemini"
+    translate_te.TRANSLATION_CACHE_DIR = APP / ".cache" / "translate"
+    check_faithfulness = check.check_faithfulness
+    build_fridge_sheet_pdf = fridge_sheet.build_fridge_sheet_pdf
+    medicine_time_cells = fridge_sheet.medicine_time_cells
+    create_model_client = model.create_model_client
+    NeedsReview = planner.NeedsReview
+    extract_care_plan = planner.extract_care_plan
+    render_english = importlib.import_module("medplain.render_english").render_english
+    render_telugu = importlib.import_module("medplain.render_telugu").render_telugu
+    review = importlib.import_module("medplain.review")
+    translate_plan_items = translate_te.translate_plan_items
+    translation_review_reasons = translate_te.translation_review_reasons
+
+
+def _timetable(plan: Any) -> list[dict[str, Any]]:
     entries = []
     for medication in plan.medications:
         cells = medicine_time_cells(medication)
@@ -94,11 +133,14 @@ def _timetable(plan: CarePlan) -> list[dict[str, Any]]:
     return entries
 
 
-def _render_warnings(plan: CarePlan) -> list[dict[str, str]]:
-    return [{"text": warning.text, "source_quote": warning.source_quote} for warning in plan.warnings]
+def _render_warnings(plan: Any) -> list[dict[str, str]]:
+    return [
+        {"text": warning.text, "source_quote": warning.source_quote}
+        for warning in plan.warnings
+    ]
 
 
-def _missing_safety_flags(plan: CarePlan, source_text: str) -> list[str]:
+def _missing_safety_flags(plan: Any, source_text: str) -> list[str]:
     section = re.search(
         r"^When to seek help:\s*(.*?)(?=^\s*[A-Z][^\n:]{0,80}:\s*$|\Z)",
         source_text,
@@ -123,7 +165,7 @@ def _missing_safety_flags(plan: CarePlan, source_text: str) -> list[str]:
 def _bundle(
     patient_id: str,
     language: str,
-    plan: CarePlan,
+    plan: Any,
     patient_text: str,
     source_text: str,
     flags: list[str],
@@ -172,7 +214,9 @@ def generate(patient_id: str, language: str, source_text: str) -> None:
         raise RuntimeError(f"{patient_id}: extraction needs review; no patient data was exported.")
 
     bilingual = patient_id == "patient-b"
-    translations = translate_plan_items(plan, client=client) if language == "te" or bilingual else None
+    translations = None
+    if language == "te" or bilingual:
+        translations = translate_plan_items(plan, client=client)
     english_text = render_english(plan, translations)
     reports = [check_faithfulness(plan, english_text, source_text)]
     fridge_report = check_faithfulness(plan, render_english(plan), source_text)
@@ -231,11 +275,18 @@ def main() -> None:
             if patient_id == "patient-a":
                 generate(patient_id, "te", POST_SURGERY_SUMMARY)
             else:
-                generate(patient_id, "en", args.patient_b_summary.read_text(encoding="utf-8-sig"))
+                generate(
+                    patient_id,
+                    "en",
+                    args.patient_b_summary.read_text(encoding="utf-8-sig"),
+                )
         except Exception as error:
             errors.append(f"{patient_id}: {error}")
     if errors:
         raise SystemExit("\n".join(errors))
+
+
+_configure_pipeline()
 
 
 if __name__ == "__main__":

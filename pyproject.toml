@@ -34,7 +34,7 @@ web = [
 where = ["src"]
 
 [tool.setuptools.package-data]
-medplain = ["templates/*.html"]
+medplain = ["templates/*.html", "static/fonts/*.ttf", "static/fonts/OFL.txt"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]

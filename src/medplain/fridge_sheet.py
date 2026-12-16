@@ -1,7 +1,6 @@
 """Deterministic, print-ready one-page fridge sheet rendering."""
 
 import html
-import os
 import re
 from datetime import date
 from functools import lru_cache
@@ -15,7 +14,7 @@ from reportlab.lib.pagesizes import A4
 from reportlab.lib.styles import ParagraphStyle, getSampleStyleSheet
 from reportlab.lib.units import mm
 from reportlab.pdfbase import pdfmetrics
-from reportlab.pdfbase.ttfonts import TTFont
+from reportlab.pdfbase.ttfonts import TTFError, TTFont
 from reportlab.platypus import (
     Paragraph,
     SimpleDocTemplate,
@@ -106,63 +105,43 @@ _GRID = colors.HexColor("#94A3B8")
 _PALE_BLUE = colors.HexColor("#EAF2FA")
 _WARNING_BG = colors.HexColor("#FFF4E5")
 _WARNING_BORDER = colors.HexColor("#B45309")
+_TELUGU_FONT_PATH = Path(__file__).resolve().parent / "static" / "fonts" / "noto-sans-telugu.ttf"
+_TELUGU_BOLD_FONT_PATH = (
+    Path(__file__).resolve().parent / "static" / "fonts" / "noto-sans-telugu-bold.ttf"
+)
 
 
 @lru_cache(maxsize=1)
 def _register_fonts() -> tuple[str, str]:
-    windows_fonts = Path(os.environ.get("WINDIR", r"C:\Windows")) / "Fonts"
-    candidates = (
-        (windows_fonts / "Nirmala.ttc", 0, windows_fonts / "Nirmala.ttc", 1),
-        (
-            Path("/usr/share/fonts/truetype/noto/NotoSansTelugu-Regular.ttf"),
-            0,
-            Path("/usr/share/fonts/truetype/noto/NotoSansTelugu-Bold.ttf"),
-            0,
-        ),
-        (
-            Path("/usr/share/fonts/opentype/noto/NotoSansTelugu-Regular.ttf"),
-            0,
-            Path("/usr/share/fonts/opentype/noto/NotoSansTelugu-Bold.ttf"),
-            0,
-        ),
-    )
-    for regular_path, regular_index, bold_path, bold_index in candidates:
-        if not regular_path.is_file():
-            continue
-        if not bold_path.is_file():
-            bold_path, bold_index = regular_path, regular_index
-        regular_name = "MedplainTelugu"
-        bold_name = "MedplainTeluguBold"
+    for font_path in (_TELUGU_FONT_PATH, _TELUGU_BOLD_FONT_PATH):
+        if not font_path.is_file():
+            raise RuntimeError(f"The bundled Telugu font is missing: {font_path}")
+
+    regular_name = "MedplainTelugu"
+    bold_name = "MedplainTeluguBold"
+    try:
         if regular_name not in pdfmetrics.getRegisteredFontNames():
             pdfmetrics.registerFont(
-                TTFont(
-                    regular_name,
-                    str(regular_path),
-                    subfontIndex=regular_index,
-                    shapable=True,
-                )
+                TTFont(regular_name, str(_TELUGU_FONT_PATH), shapable=True)
             )
         if bold_name not in pdfmetrics.getRegisteredFontNames():
             pdfmetrics.registerFont(
-                TTFont(
-                    bold_name,
-                    str(bold_path),
-                    subfontIndex=bold_index,
-                    shapable=True,
-                )
+                TTFont(bold_name, str(_TELUGU_BOLD_FONT_PATH), shapable=True)
             )
-        pdfmetrics.registerFontFamily(
-            regular_name,
-            normal=regular_name,
-            bold=bold_name,
-            italic=regular_name,
-            boldItalic=bold_name,
-        )
-        return regular_name, bold_name
-    raise RuntimeError(
-        "A Telugu-capable Nirmala UI or Noto Sans Telugu font is required "
-        "to build the fridge sheet."
+    except (OSError, TTFError, ValueError) as error:
+        raise RuntimeError(
+            "The bundled Telugu font could not be loaded: "
+            f"{_TELUGU_FONT_PATH} or {_TELUGU_BOLD_FONT_PATH}"
+        ) from error
+
+    pdfmetrics.registerFontFamily(
+        regular_name,
+        normal=regular_name,
+        bold=bold_name,
+        italic=regular_name,
+        boldItalic=bold_name,
     )
+    return regular_name, bold_name
 
 
 def summary_id_from_text(source_text: str, fallback: str = "pasted-summary") -> str:
