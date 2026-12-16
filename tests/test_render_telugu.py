@@ -91,10 +91,10 @@ def test_telugu_renderer_matches_discharge_sample_golden_output() -> None:
         "- Call your clinician for persistent vomiting or unusually high home blood sugar.\n"
         "- Seek urgent care for chest pain or difficulty breathing.\n"
         "\nతదుపరి సందర్శన\n"
-        "- See your primary care clinician in 2 weeks to review blood sugar readings and\n"
+        "- See your primary care clinician in 2 weeks to review blood sugar readings and "
         "medications.\n"
         "\nరోజువారీ అలవాట్లు\n"
-        "- Choose balanced meals, limit sugary drinks, and take a short walk most days as\n"
+        "- Choose balanced meals, limit sugary drinks, and take a short walk most days as "
         "tolerated.\n"
         "- Drink water regularly."
     )
@@ -312,3 +312,112 @@ def test_fully_translated_telugu_is_verified_and_protects_drug_and_dose(
     assert "Lasix" in telugu
     assert "80 mg" in telugu
     assert "లాసిక్స్" not in telugu
+
+
+WOUND_SOURCE = (
+    "Acute appendicitis, treated with laparoscopic appendectomy. "
+    "Keep the incision clean and dry. "
+    "Remove the dressing after 24 hours. "
+    "Do not\nsoak the wound until it has healed. "
+    "- Ibuprofen 200 mg - discontinue because it is no longer needed."
+)
+
+
+def wound_care_plan() -> CarePlan:
+    return CarePlan.model_validate(
+        {
+            "diagnosis_summary": {
+                "text": "Acute appendicitis.",
+                "source_quote": "Acute appendicitis, treated with laparoscopic appendectomy.",
+            },
+            "medications": [],
+            "warnings": [],
+            "follow_ups": [],
+            "lifestyle_advice": [],
+            "wound_care": [
+                {
+                    "text": "Keep the incision clean and dry.",
+                    "source_quote": "Keep the incision clean and dry.",
+                },
+                {
+                    "text": "Remove the dressing after 24 hours.",
+                    "source_quote": "Remove the dressing after 24 hours.",
+                },
+                {
+                    "text": "Do not soak the wound until it has healed.",
+                    "source_quote": "Do not\nsoak the wound until it has healed.",
+                },
+            ],
+        },
+        context={"source_text": WOUND_SOURCE},
+    )
+
+
+def wound_care_translations() -> dict[str, TranslationResult]:
+    return {
+        "wound_care:0": TranslationResult("గాయాన్ని శుభ్రంగా, పొడిగా ఉంచండి.", False, False),
+        "wound_care:1": TranslationResult("24 గంటల తర్వాత కట్టును తీసేయండి.", False, False),
+        "wound_care:2": TranslationResult("గాయం మానే వరకు నీటిలో నానబెట్టకండి.", False, False),
+    }
+
+
+def test_telugu_renders_wound_care():
+    text = render_telugu(wound_care_plan(), wound_care_translations())
+    assert "గాయం సంరక్షణ" in text
+    for translation in wound_care_translations().values():
+        assert translation.text in text
+
+
+def test_telugu_wound_care_falls_back_line_by_line():
+    text = render_telugu(wound_care_plan(), None)
+    assert "గాయం సంరక్షణ" in text
+    assert "- Keep the incision clean and dry." in text
+    assert "- Do not soak the wound until it has healed." in text
+
+
+def test_telugu_never_doubles_a_list_marker():
+    plan = CarePlan.model_validate(
+        {
+            "diagnosis_summary": {
+                "text": "Acute appendicitis.",
+                "source_quote": "Acute appendicitis, treated with laparoscopic appendectomy.",
+            },
+            "medications": [],
+            "warnings": [],
+            "follow_ups": [],
+            "lifestyle_advice": [],
+            "stop_medicines": [
+                {
+                    "text": "Ibuprofen 200 mg",
+                    "source_quote": (
+                        "- Ibuprofen 200 mg - discontinue because it is no longer needed."
+                    ),
+                }
+            ],
+        },
+        context={"source_text": WOUND_SOURCE},
+    )
+    translations = {
+        "stop_medicine:0": TranslationResult(
+            "- Ibuprofen 200 mg - ఈ మందు ఇకపై అవసరం లేదు కాబట్టి ఆపేయండి.",
+            False,
+            False,
+        )
+    }
+    text = render_telugu(plan, translations)
+    assert "- - " not in text
+    assert "- Ibuprofen 200 mg - ఈ మందు" in text
+
+
+def test_telugu_collapses_wrapped_source_lines():
+    text = render_telugu(wound_care_plan(), None)
+    assert "Do not\nsoak" not in text
+    for line in text.splitlines():
+        assert line == line.strip()
+
+
+def test_english_output_ignores_wound_care_section():
+    # The English renderer has never emitted a wound care section; adding one to
+    # Telugu must not change the English text.
+    text = render_english(wound_care_plan())
+    assert "wound care" not in text.casefold()

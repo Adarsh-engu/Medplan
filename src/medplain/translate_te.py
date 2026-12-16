@@ -24,6 +24,10 @@ instruction per sentence. Prefer everyday words: మందు, తినండ�
 ఔషధం, సేవించండి, సమర్పించండి, Sanskritised or legal Telugu. Vary the natural closing
 verb across medication instructions instead of ending every line the same way.
 Text between protected-token brackets must be copied exactly; translate all other English words.
+Write natural clinical Telugu of the kind a clinician uses when explaining care to a
+patient on a written handout. Say what a Telugu-speaking patient would naturally say about
+their own body and their own care; do not render the English word for word, and do not
+carry English sentence structure or idiom into the Telugu.
 Copy every numeral, dose, unit, and date from the source unchanged into the Telugu output.
 Keep all digits exactly as Arabic digits (0-9): never spell them out in Telugu, convert them
 to words, omit them, or change their formatting. Keep every medicine name and doctor name
@@ -42,14 +46,19 @@ Keep all digits exactly as Arabic digits (0-9): never spell them out in Telugu, 
 to words, omit them, or change their formatting. Keep every medicine name and doctor name
 exactly as written.
 Text between protected-token brackets must be copied exactly; translate all other English words.
+Write natural clinical Telugu of the kind a clinician uses when explaining care to a
+patient on a written handout. Say what a Telugu-speaking patient would naturally say about
+their own body and their own care; do not render the English word for word, and do not
+carry English sentence structure or idiom into the Telugu.
 Do not add, remove, or soften anything. If a warning says to seek urgent care, say it just as
 strongly. Return only a JSON array of translated strings, with exactly the same length and order
 as the input. No markdown or explanation.
 """
 
 TRANSLATION_CACHE_DIR = Path(__file__).resolve().parents[2] / ".cache" / "translate"
+
 TRANSLATION_LANGUAGE = "te"
-_TRANSLATION_PROMPT_VERSION = "spoken-direct-v2"
+_TRANSLATION_PROMPT_VERSION = "spoken-direct-v3"
 _BATCH_PROMPT = "Translate each JSON array item in order:\n"
 
 _DIGITS = re.compile(r"\d+")
@@ -134,8 +143,6 @@ class TranslationResults(dict[str, TranslationResult]):
         super().__init__()
         self.model_calls = 0
         self.cache_hits = 0
-
-
 @dataclass(frozen=True)
 class _TranslationJob:
     key: str
@@ -541,6 +548,8 @@ def translate_plan_items(
             translate_component("follow_up_when", follow_up.when, index)
     for index, instruction in enumerate(plan.instructions):
         translate_item("instruction", instruction.source_quote, index)
+    for index, item in enumerate(plan.wound_care):
+        translate_item("wound_care", item.source_quote, index)
     for index, advice in enumerate(plan.lifestyle_advice):
         translate_item("lifestyle_advice", advice.source_quote, index)
     for index, diet in enumerate(plan.diet):

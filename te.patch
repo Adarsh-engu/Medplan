@@ -1,0 +1,275 @@
+diff --git a/src/medplain/render_telugu.py b/src/medplain/render_telugu.py
+index b19bd56..09c89a8 100644
+--- a/src/medplain/render_telugu.py
++++ b/src/medplain/render_telugu.py
+@@ -9,6 +9,7 @@ from medplain.telugu_terms import food_phrase, lookup_telugu_phrase
+ from medplain.translate_te import TranslationResult, translation_key
+ 
+ _WHITESPACE = re.compile(r"\s+")
++_LINE_MARKER = re.compile(r"^\s*(?:[-*•]|\d+[.)])\s*")
+ 
+ 
+ def _source_spelling(value: str, source_quote: str) -> str:
+@@ -129,10 +130,11 @@ def render_telugu(
+         for index, item in enumerate(plan.stop_medicines):
+             translation = _get_translation(translations, "stop_medicine", index)
+             if translation is not None and not translation.needs_translation_review:
+-                sections.append(f"- {translation.text}")
++                sections.append(f"- {_clean_line(translation.text)}")
+             else:
+-                source_line = re.sub(r"^\s*(?:[-*•]|\d+[.)])\s*", "", item.source_quote)
+-                sections.append(f"- {item.text} మందును ఆపండి. ({source_line})")
++                stopped = _clean_line(item.text)
++                source_line = _clean_line(item.source_quote)
++                sections.append(f"- {stopped} మందును ఆపండి. ({source_line})")
+ 
+     if plan.continue_previous_medications:
+         sections.append("\nమునుపటి మందులు")
+@@ -157,12 +159,18 @@ def render_telugu(
+             translation = _get_translation(translations, "instruction", index)
+             sections.append(_free_text_line(instruction.source_quote, translation))
+ 
++    if plan.wound_care:
++        sections.append("\nగాయం సంరక్షణ")
++        for index, item in enumerate(plan.wound_care):
++            translation = _get_translation(translations, "wound_care", index)
++            sections.append(_free_text_line(item.source_quote, translation))
++
+     if plan.follow_ups:
+         sections.append("\nతదుపరి సందర్శన")
+         for index, follow_up in enumerate(plan.follow_ups):
+             translation = _get_translation(translations, "follow_up", index)
+             if translation is None or translation.needs_translation_review:
+-                sections.append(f"- {follow_up.source_quote}")
++                sections.append(f"- {_clean_line(follow_up.source_quote)}")
+                 continue
+ 
+             timing = ""
+@@ -184,7 +192,7 @@ def render_telugu(
+                         continue
+                     timing = f"- {when_translation.text}\n"
+             prefix = "  " if timing else "- "
+-            sections.append(f"{timing}{prefix}{translation.text}")
++            sections.append(f"{timing}{prefix}{_clean_line(translation.text)}")
+ 
+     if plan.lifestyle_advice or plan.diet:
+         sections.append("\nరోజువారీ అలవాట్లు")
+@@ -193,7 +201,7 @@ def render_telugu(
+             if translation is not None and not translation.needs_translation_review:
+                 sections.append(f"- ఆహారం: {translation.text}")
+             else:
+-                sections.append(f"- {diet.source_quote}")
++                sections.append(f"- {_clean_line(diet.source_quote)}")
+         for index, advice in enumerate(plan.lifestyle_advice):
+             translation = _get_translation(translations, "lifestyle_advice", index)
+             sections.append(_free_text_line(advice.source_quote, translation))
+@@ -207,13 +215,23 @@ def render_telugu(
+     return strip_segment_citations("\n".join(sections))
+ 
+ 
++def _clean_line(value: str) -> str:
++    """One plan item is one line: no leading marker, no wrapped source text.
++
++    Discharge summaries wrap sentences across lines and the translator
++    sometimes returns the marker it was given. Either one leaves the
++    read-aloud pausing mid sentence or saying "dash" before an item.
++    """
++    return _WHITESPACE.sub(" ", _LINE_MARKER.sub("", value)).strip()
++
++
+ def _free_text_line(
+     source_quote: str,
+     translation: TranslationResult | None,
+ ) -> str:
+     if translation is None or translation.needs_translation_review:
+-        return f"- {source_quote}"
+-    return f"- {translation.text}"
++        return f"- {_clean_line(source_quote)}"
++    return f"- {_clean_line(translation.text)}"
+ 
+ 
+ def _get_translation(
+diff --git a/src/medplain/translate_te.py b/src/medplain/translate_te.py
+index f573d1c..96060f6 100644
+--- a/src/medplain/translate_te.py
++++ b/src/medplain/translate_te.py
+@@ -24,6 +24,10 @@ instruction per sentence. Prefer everyday words: మందు, తినండ
+ ఔషధం, సేవించండి, సమర్పించండి, Sanskritised or legal Telugu. Vary the natural closing
+ verb across medication instructions instead of ending every line the same way.
+ Text between protected-token brackets must be copied exactly; translate all other English words.
++Write natural clinical Telugu of the kind a clinician uses when explaining care to a
++patient on a written handout. Say what a Telugu-speaking patient would naturally say about
++their own body and their own care; do not render the English word for word, and do not
++carry English sentence structure or idiom into the Telugu.
+ Copy every numeral, dose, unit, and date from the source unchanged into the Telugu output.
+ Keep all digits exactly as Arabic digits (0-9): never spell them out in Telugu, convert them
+ to words, omit them, or change their formatting. Keep every medicine name and doctor name
+@@ -42,14 +46,19 @@ Keep all digits exactly as Arabic digits (0-9): never spell them out in Telugu,
+ to words, omit them, or change their formatting. Keep every medicine name and doctor name
+ exactly as written.
+ Text between protected-token brackets must be copied exactly; translate all other English words.
++Write natural clinical Telugu of the kind a clinician uses when explaining care to a
++patient on a written handout. Say what a Telugu-speaking patient would naturally say about
++their own body and their own care; do not render the English word for word, and do not
++carry English sentence structure or idiom into the Telugu.
+ Do not add, remove, or soften anything. If a warning says to seek urgent care, say it just as
+ strongly. Return only a JSON array of translated strings, with exactly the same length and order
+ as the input. No markdown or explanation.
+ """
+ 
+ TRANSLATION_CACHE_DIR = Path(__file__).resolve().parents[2] / ".cache" / "translate"
++
+ TRANSLATION_LANGUAGE = "te"
+-_TRANSLATION_PROMPT_VERSION = "spoken-direct-v2"
++_TRANSLATION_PROMPT_VERSION = "spoken-direct-v3"
+ _BATCH_PROMPT = "Translate each JSON array item in order:\n"
+ 
+ _DIGITS = re.compile(r"\d+")
+@@ -134,8 +143,6 @@ class TranslationResults(dict[str, TranslationResult]):
+         super().__init__()
+         self.model_calls = 0
+         self.cache_hits = 0
+-
+-
+ @dataclass(frozen=True)
+ class _TranslationJob:
+     key: str
+@@ -541,6 +548,8 @@ def translate_plan_items(
+             translate_component("follow_up_when", follow_up.when, index)
+     for index, instruction in enumerate(plan.instructions):
+         translate_item("instruction", instruction.source_quote, index)
++    for index, item in enumerate(plan.wound_care):
++        translate_item("wound_care", item.source_quote, index)
+     for index, advice in enumerate(plan.lifestyle_advice):
+         translate_item("lifestyle_advice", advice.source_quote, index)
+     for index, diet in enumerate(plan.diet):
+diff --git a/tests/test_render_telugu.py b/tests/test_render_telugu.py
+index 69948e7..82d3dfb 100644
+--- a/tests/test_render_telugu.py
++++ b/tests/test_render_telugu.py
+@@ -91,10 +91,10 @@ def test_telugu_renderer_matches_discharge_sample_golden_output() -> None:
+         "- Call your clinician for persistent vomiting or unusually high home blood sugar.\n"
+         "- Seek urgent care for chest pain or difficulty breathing.\n"
+         "\nతదుపరి సందర్శన\n"
+-        "- See your primary care clinician in 2 weeks to review blood sugar readings and\n"
++        "- See your primary care clinician in 2 weeks to review blood sugar readings and "
+         "medications.\n"
+         "\nరోజువారీ అలవాట్లు\n"
+-        "- Choose balanced meals, limit sugary drinks, and take a short walk most days as\n"
++        "- Choose balanced meals, limit sugary drinks, and take a short walk most days as "
+         "tolerated.\n"
+         "- Drink water regularly."
+     )
+@@ -312,3 +312,112 @@ def test_fully_translated_telugu_is_verified_and_protects_drug_and_dose(
+     assert "Lasix" in telugu
+     assert "80 mg" in telugu
+     assert "లాసిక్స్" not in telugu
++
++
++WOUND_SOURCE = (
++    "Acute appendicitis, treated with laparoscopic appendectomy. "
++    "Keep the incision clean and dry. "
++    "Remove the dressing after 24 hours. "
++    "Do not\nsoak the wound until it has healed. "
++    "- Ibuprofen 200 mg - discontinue because it is no longer needed."
++)
++
++
++def wound_care_plan() -> CarePlan:
++    return CarePlan.model_validate(
++        {
++            "diagnosis_summary": {
++                "text": "Acute appendicitis.",
++                "source_quote": "Acute appendicitis, treated with laparoscopic appendectomy.",
++            },
++            "medications": [],
++            "warnings": [],
++            "follow_ups": [],
++            "lifestyle_advice": [],
++            "wound_care": [
++                {
++                    "text": "Keep the incision clean and dry.",
++                    "source_quote": "Keep the incision clean and dry.",
++                },
++                {
++                    "text": "Remove the dressing after 24 hours.",
++                    "source_quote": "Remove the dressing after 24 hours.",
++                },
++                {
++                    "text": "Do not soak the wound until it has healed.",
++                    "source_quote": "Do not\nsoak the wound until it has healed.",
++                },
++            ],
++        },
++        context={"source_text": WOUND_SOURCE},
++    )
++
++
++def wound_care_translations() -> dict[str, TranslationResult]:
++    return {
++        "wound_care:0": TranslationResult("గాయాన్ని శుభ్రంగా, పొడిగా ఉంచండి.", False, False),
++        "wound_care:1": TranslationResult("24 గంటల తర్వాత కట్టును తీసేయండి.", False, False),
++        "wound_care:2": TranslationResult("గాయం మానే వరకు నీటిలో నానబెట్టకండి.", False, False),
++    }
++
++
++def test_telugu_renders_wound_care():
++    text = render_telugu(wound_care_plan(), wound_care_translations())
++    assert "గాయం సంరక్షణ" in text
++    for translation in wound_care_translations().values():
++        assert translation.text in text
++
++
++def test_telugu_wound_care_falls_back_line_by_line():
++    text = render_telugu(wound_care_plan(), None)
++    assert "గాయం సంరక్షణ" in text
++    assert "- Keep the incision clean and dry." in text
++    assert "- Do not soak the wound until it has healed." in text
++
++
++def test_telugu_never_doubles_a_list_marker():
++    plan = CarePlan.model_validate(
++        {
++            "diagnosis_summary": {
++                "text": "Acute appendicitis.",
++                "source_quote": "Acute appendicitis, treated with laparoscopic appendectomy.",
++            },
++            "medications": [],
++            "warnings": [],
++            "follow_ups": [],
++            "lifestyle_advice": [],
++            "stop_medicines": [
++                {
++                    "text": "Ibuprofen 200 mg",
++                    "source_quote": (
++                        "- Ibuprofen 200 mg - discontinue because it is no longer needed."
++                    ),
++                }
++            ],
++        },
++        context={"source_text": WOUND_SOURCE},
++    )
++    translations = {
++        "stop_medicine:0": TranslationResult(
++            "- Ibuprofen 200 mg - ఈ మందు ఇకపై అవసరం లేదు కాబట్టి ఆపేయండి.",
++            False,
++            False,
++        )
++    }
++    text = render_telugu(plan, translations)
++    assert "- - " not in text
++    assert "- Ibuprofen 200 mg - ఈ మందు" in text
++
++
++def test_telugu_collapses_wrapped_source_lines():
++    text = render_telugu(wound_care_plan(), None)
++    assert "Do not\nsoak" not in text
++    for line in text.splitlines():
++        assert line == line.strip()
++
++
++def test_english_output_ignores_wound_care_section():
++    # The English renderer has never emitted a wound care section; adding one to
++    # Telugu must not change the English text.
++    text = render_english(wound_care_plan())
++    assert "wound care" not in text.casefold()

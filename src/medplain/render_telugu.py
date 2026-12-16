@@ -9,6 +9,7 @@ from medplain.telugu_terms import food_phrase, lookup_telugu_phrase
 from medplain.translate_te import TranslationResult, translation_key
 
 _WHITESPACE = re.compile(r"\s+")
+_LINE_MARKER = re.compile(r"^\s*(?:[-*•]|\d+[.)])\s*")
 
 
 def _source_spelling(value: str, source_quote: str) -> str:
@@ -129,10 +130,11 @@ def render_telugu(
         for index, item in enumerate(plan.stop_medicines):
             translation = _get_translation(translations, "stop_medicine", index)
             if translation is not None and not translation.needs_translation_review:
-                sections.append(f"- {translation.text}")
+                sections.append(f"- {_clean_line(translation.text)}")
             else:
-                source_line = re.sub(r"^\s*(?:[-*•]|\d+[.)])\s*", "", item.source_quote)
-                sections.append(f"- {item.text} మందును ఆపండి. ({source_line})")
+                stopped = _clean_line(item.text)
+                source_line = _clean_line(item.source_quote)
+                sections.append(f"- {stopped} మందును ఆపండి. ({source_line})")
 
     if plan.continue_previous_medications:
         sections.append("\nమునుపటి మందులు")
@@ -157,12 +159,18 @@ def render_telugu(
             translation = _get_translation(translations, "instruction", index)
             sections.append(_free_text_line(instruction.source_quote, translation))
 
+    if plan.wound_care:
+        sections.append("\nగాయం సంరక్షణ")
+        for index, item in enumerate(plan.wound_care):
+            translation = _get_translation(translations, "wound_care", index)
+            sections.append(_free_text_line(item.source_quote, translation))
+
     if plan.follow_ups:
         sections.append("\nతదుపరి సందర్శన")
         for index, follow_up in enumerate(plan.follow_ups):
             translation = _get_translation(translations, "follow_up", index)
             if translation is None or translation.needs_translation_review:
-                sections.append(f"- {follow_up.source_quote}")
+                sections.append(f"- {_clean_line(follow_up.source_quote)}")
                 continue
 
             timing = ""
@@ -184,7 +192,7 @@ def render_telugu(
                         continue
                     timing = f"- {when_translation.text}\n"
             prefix = "  " if timing else "- "
-            sections.append(f"{timing}{prefix}{translation.text}")
+            sections.append(f"{timing}{prefix}{_clean_line(translation.text)}")
 
     if plan.lifestyle_advice or plan.diet:
         sections.append("\nరోజువారీ అలవాట్లు")
@@ -193,7 +201,7 @@ def render_telugu(
             if translation is not None and not translation.needs_translation_review:
                 sections.append(f"- ఆహారం: {translation.text}")
             else:
-                sections.append(f"- {diet.source_quote}")
+                sections.append(f"- {_clean_line(diet.source_quote)}")
         for index, advice in enumerate(plan.lifestyle_advice):
             translation = _get_translation(translations, "lifestyle_advice", index)
             sections.append(_free_text_line(advice.source_quote, translation))
@@ -207,13 +215,23 @@ def render_telugu(
     return strip_segment_citations("\n".join(sections))
 
 
+def _clean_line(value: str) -> str:
+    """One plan item is one line: no leading marker, no wrapped source text.
+
+    Discharge summaries wrap sentences across lines and the translator
+    sometimes returns the marker it was given. Either one leaves the
+    read-aloud pausing mid sentence or saying "dash" before an item.
+    """
+    return _WHITESPACE.sub(" ", _LINE_MARKER.sub("", value)).strip()
+
+
 def _free_text_line(
     source_quote: str,
     translation: TranslationResult | None,
 ) -> str:
     if translation is None or translation.needs_translation_review:
-        return f"- {source_quote}"
-    return f"- {translation.text}"
+        return f"- {_clean_line(source_quote)}"
+    return f"- {_clean_line(translation.text)}"
 
 
 def _get_translation(
