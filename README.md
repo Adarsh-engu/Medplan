@@ -28,6 +28,7 @@ Copy-Item .env.example .env
 ```
 
 Edit `.env` before using a hosted model. Do not commit API keys.
+The `.env` file is Git-ignored; keep it local.
 
 ## Organiser data pack
 
@@ -53,10 +54,17 @@ the organiser's data-handling rules.
 The web app and CLI use the provider router configured in `.env`:
 
 - `LLM_PROVIDER_ORDER`: ordered provider list, normally `gemini,groq`
-- `GEMINI_API_KEYS`: one or more comma-separated Gemini API keys
+- `GEMINI_API_KEY`: Gemini API key; `GEMINI_API_KEYS` remains supported for multiple keys
 - `GROQ_API_KEY`: Groq API key
 - `GEMINI_BASE_URL`, `GEMINI_MODEL`, `GROQ_BASE_URL`, `GROQ_MODEL`: extraction provider endpoints and models
 - `GEMINI_TRANSLATE_MODEL`, `GROQ_TRANSLATE_MODEL`: translation models
+
+The default pipeline uses Gemini. Copy `.env.example` to `.env` and set
+`GEMINI_API_KEY`; without a Gemini key, Gemini calls fail. The default
+extraction model is `gemini-3.5-flash`; if that model is unavailable (HTTP
+404), the router retries with `gemini-3.5-flash-lite`. Flash Lite is also the
+default Gemini translation model. If no configured provider has a valid key,
+every model call fails. Never commit `.env`.
 
 Use `.env.example` as the complete variable template. For direct calls to
 `extract_care_plan`, `LLM_BASE_URL` and `LLM_MODEL` select an OpenAI-compatible
@@ -103,7 +111,15 @@ python -m medplain review --id H2S-EXAMPLE --reviewer "Reviewer Name" --note "Ch
 
 Review records are stored in the local `reviews.jsonl` sidecar, separate from
 the scored submission JSONL. The web interface also provides a review form for
-flagged runs.
+flagged runs. Sign in at `/clinician/login` with the dashboard credentials
+configured by `MEDPLAIN_CLINICIAN_USER` and `MEDPLAIN_CLINICIAN_PASSWORD`.
+The `.env.example` demo defaults are `clinician` / `medplain-demo`; change them
+before sharing the dashboard. Successful login sets a signed, HTTP-only session
+cookie, and review submissions require a session-bound CSRF token. The logged-in
+clinician identity is recorded alongside the reviewer's name. The patient app
+does not receive this session and cannot approve plans. Set
+`MEDPLAIN_SESSION_SECRET` to a random secret for deployments; the built-in
+default is for local demos only.
 
 ## Web app and JSON API
 

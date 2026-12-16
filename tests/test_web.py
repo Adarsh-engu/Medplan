@@ -5,6 +5,7 @@ The pipeline is stubbed here so the page can be checked without a model backend;
 """
 
 import os
+import re
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -72,18 +73,96 @@ def _post(client: TestClient, summary: str = "Patient: synthetic", translate: bo
     return client.post("/run", data=data, files=files)
 
 
-def test_index_renders_the_form():
-    response = TestClient(app).get("/")
+def _login(client: TestClient) -> str:
+    response = client.post(
+        "/clinician/login",
+        data={
+            "username": os.getenv("MEDPLAIN_CLINICIAN_USER", "clinician"),
+            "password": os.getenv("MEDPLAIN_CLINICIAN_PASSWORD", "medplain-demo"),
+        },
+    )
+    assert response.status_code == 200
+    match = re.search(r'<meta name="csrf-token" content="([^"]+)"', response.text)
+    assert match is not None
+    return match.group(1)
+
+
+def test_index_without_clinician_session_redirects_to_login():
+    client = TestClient(app)
+    response = client.get("/", follow_redirects=False)
+    assert response.status_code == 303
+    assert response.headers["location"] == "/clinician/login"
+
+    login_page = client.get(response.headers["location"])
+    assert login_page.status_code == 200
+    assert "Clinician login" in login_page.text
+
+
+def test_logged_in_clinician_sees_the_dashboard():
+    client = TestClient(app)
+    _login(client)
+    response = client.get("/")
     assert response.status_code == 200
     assert "<textarea" in response.text
     assert "Discharge summary" in response.text
+
+
+def test_dashboard_submission_redirects_without_clinician_session():
+    client = TestClient(app)
+    run_response = client.post(
+        "/run",
+        data={"summary": "Synthetic summary"},
+        follow_redirects=False,
+    )
+    assign_response = client.post(
+        "/assign",
+        data={"assignment_token": "unknown", "patient_name": "Patient"},
+        follow_redirects=False,
+    )
+
+    assert run_response.status_code == 303
+    assert run_response.headers["location"] == "/clinician/login"
+    assert assign_response.status_code == 303
+    assert assign_response.headers["location"] == "/clinician/login"
+
+
+def test_patient_account_api_does_not_require_clinician_session(tmp_path, monkeypatch):
+    monkeypatch.setattr(web, "PATIENT_ACCOUNTS_PATH", tmp_path / "patient-accounts.jsonl")
+    response = TestClient(app).get("/api/patients")
+
+    assert response.status_code == 200
+    assert {patient["id"] for patient in response.json()["patients"]} == {
+        "patient-a",
+        "patient-b",
+    }
+
+
+def test_clinician_login_sets_signed_http_only_session_cookie(monkeypatch):
+    monkeypatch.setenv("MEDPLAIN_CLINICIAN_USER", "doctor")
+    monkeypatch.setenv("MEDPLAIN_CLINICIAN_PASSWORD", "test-password")
+    client = TestClient(app)
+
+    response = client.post(
+        "/clinician/login",
+        data={"username": "doctor", "password": "test-password"},
+        follow_redirects=False,
+    )
+
+    assert response.status_code == 303
+    cookie = response.headers["set-cookie"]
+    assert cookie.startswith("medplain_session=")
+    assert "; httponly" in cookie.lower()
+    assert "; samesite=lax" in cookie.lower()
+    assert "." in cookie.split(";", maxsplit=1)[0].split("=", maxsplit=1)[1]
 
 
 def test_run_renders_english_and_telugu(monkeypatch):
     result = _result()
     result.fridge_sheet_data_uri = "data:application/pdf;base64,JVBERi0xLjQ="
     monkeypatch.setattr(web, "run_pipeline", lambda source_text, translate: result)
-    response = _post(TestClient(app))
+    client = TestClient(app)
+    _login(client)
+    response = _post(client)
     assert response.status_code == 200
     assert "VERIFIED" in response.text
     assert "Metformin: Take 500 mg twice daily." in response.text
@@ -115,6 +194,7 @@ def test_assigning_a_verified_run_creates_a_server_patient_account(
     monkeypatch.setattr(web, "PATIENT_ACCOUNTS_PATH", tmp_path / "patient-accounts.jsonl")
     web._ASSIGNABLE_WEB_RUNS.clear()
     client = TestClient(app)
+    _login(client)
     source = "Hospital discharge\nPatient: Maya Rao | age 48\nsynthetic summary"
 
     generated = _post(client, summary=source)
@@ -166,6 +246,7 @@ def test_flagged_assignment_stays_held_until_web_review_signoff(
     web._ASSIGNABLE_WEB_RUNS.clear()
     web._PENDING_WEB_RUNS.clear()
     client = TestClient(app)
+    _login(client)
     source = "Hospital discharge\nPatient: Nia Rao\nsynthetic summary"
 
     generated = _post(client, summary=source)
@@ -196,6 +277,10 @@ def test_flagged_assignment_stays_held_until_web_review_signoff(
         "/review",
         data={
             "review_token": result.review_token,
+            "csrf_token": re.search(
+                r'name="csrf_token" value="([^"]+)"',
+                generated.text,
+            ).group(1),
             "reviewer": "Clinician Example",
             "note": "Checked the stop instruction against the summary.",
         },
@@ -219,7 +304,9 @@ def test_clinical_history_disclosure_remains_expandable(monkeypatch):
     result.panels[0].clinical_history_segments = ["S1: fictional history"]
     monkeypatch.setattr(web, "run_pipeline", lambda source_text, translate: result)
 
-    response = _post(TestClient(app))
+    client = TestClient(app)
+    _login(client)
+    response = _post(client)
 
     assert response.status_code == 200
     assert "Clinical history, not shown (1 segment)" in response.text
@@ -228,14 +315,18 @@ def test_clinical_history_disclosure_remains_expandable(monkeypatch):
 
 def test_run_accepts_a_pasted_summary_with_no_file(monkeypatch):
     monkeypatch.setattr(web, "run_pipeline", lambda source_text, translate: _result())
+    client = TestClient(app)
+    _login(client)
     files = {"upload": ("", b"")}
-    response = TestClient(app).post("/run", data={"summary": "Patient: synthetic"}, files=files)
+    response = client.post("/run", data={"summary": "Patient: synthetic"}, files=files)
     assert response.status_code == 200
     assert "VERIFIED" in response.text
 
 
 def test_run_requires_some_text():
-    response = _post(TestClient(app), summary="   ")
+    client = TestClient(app)
+    _login(client)
+    response = _post(client, summary="   ")
     assert response.status_code == 400
     assert "Paste a discharge summary" in response.text
 
@@ -245,7 +336,9 @@ def test_run_shows_a_pipeline_failure(monkeypatch):
         raise RuntimeError("connection refused")
 
     monkeypatch.setattr(web, "run_pipeline", boom)
-    response = _post(TestClient(app))
+    client = TestClient(app)
+    _login(client)
+    response = _post(client)
     assert response.status_code == 500
     assert "connection refused" in response.text
 
@@ -258,7 +351,9 @@ def test_run_passes_the_translate_choice(monkeypatch):
         return _result()
 
     monkeypatch.setattr(web, "run_pipeline", record)
-    _post(TestClient(app), translate=False)
+    client = TestClient(app)
+    _login(client)
+    _post(client, translate=False)
     assert seen["translate"] is False
 
 
@@ -353,7 +448,9 @@ def test_flagged_web_plan_shows_reasons_and_disables_download(monkeypatch):
     result.review_token = "test-review-token"
     monkeypatch.setattr(web, "run_pipeline", lambda source_text, translate: result)
 
-    response = _post(TestClient(app))
+    client = TestClient(app)
+    _login(client)
+    response = _post(client)
 
     assert response.status_code == 200
     assert "Unused safety instruction: Stop taking aspirin." in response.text
@@ -384,6 +481,8 @@ def test_web_review_submission_enables_fridge_download(
         None,
         "Synthetic source summary.",
     )
+    client = TestClient(app)
+    csrf_token = _login(client)
     notices: list[str] = []
 
     def build_pdf(plan, source_text, review_id, *, review_attribution, review_flags):
@@ -393,10 +492,11 @@ def test_web_review_submission_enables_fridge_download(
         return b"%PDF-reviewed"
 
     monkeypatch.setattr(web, "build_fridge_sheet_pdf", build_pdf)
-    response = TestClient(app).post(
+    response = client.post(
         "/review",
         data={
             "review_token": result.review_token,
+            "csrf_token": csrf_token,
             "reviewer": "Nurse Example",
             "note": "Checked the stop instruction against the summary.",
         },
@@ -406,8 +506,61 @@ def test_web_review_submission_enables_fridge_download(
     assert 'download="medplain-fridge-sheet.pdf"' in response.text
     assert "Reviewed by Nurse Example at " in response.text
     assert notices[0].startswith("Human review: Nurse Example at ")
-    assert review.load_review_record(summary_id, path=review_path) is not None
+    record = review.load_review_record(summary_id, path=review_path)
+    assert record is not None
+    assert record.clinician == os.getenv("MEDPLAIN_CLINICIAN_USER", "clinician")
     assert result.review_required is False
+    web._PENDING_WEB_RUNS.clear()
+
+
+def test_web_review_rejects_unauthenticated_submission():
+    response = TestClient(app).post(
+        "/review",
+        data={
+            "review_token": "unknown-review-token",
+            "csrf_token": "arbitrary",
+            "reviewer": "Clinician Example",
+            "note": "Attempted without a session.",
+        },
+    )
+    assert response.status_code == 401
+
+
+def test_web_review_rejects_invalid_csrf_token(
+    tmp_path: Path,
+    monkeypatch,
+):
+    review_path = tmp_path / "reviews.jsonl"
+    pending_path = tmp_path / "pending.jsonl"
+    monkeypatch.setattr(review, "REVIEW_LOG_PATH", review_path)
+    monkeypatch.setattr(review, "PENDING_REVIEW_PATH", pending_path)
+    result = _result(verified=False)
+    result.summary_id = "H2S-WEB-CSRF"
+    result.review_required = True
+    result.review_flags = ["Unverified content: unexpected 750 mg"]
+    result.review_token = "web-csrf-token"
+    web._PENDING_WEB_RUNS.clear()
+    web._PENDING_WEB_RUNS[result.review_token] = web._PendingWebRun(
+        result,
+        None,
+        "Synthetic source summary.",
+    )
+    client = TestClient(app)
+    _login(client)
+
+    response = client.post(
+        "/review",
+        data={
+            "review_token": result.review_token,
+            "csrf_token": "not-the-session-token",
+            "reviewer": "Nurse Example",
+            "note": "Checked the summary.",
+        },
+    )
+
+    assert response.status_code == 403
+    assert not review_path.exists()
+    assert result.review_token in web._PENDING_WEB_RUNS
     web._PENDING_WEB_RUNS.clear()
 
 
@@ -510,7 +663,9 @@ def test_run_route_uses_provider_router_and_never_reads_legacy_base_url(
 
     monkeypatch.setattr(web, "extract_care_plan", extract)
 
-    response = _post(TestClient(app))
+    client = TestClient(app)
+    _login(client)
+    response = _post(client)
 
     assert response.status_code == 200
     assert dotenv_calls == [(tmp_path / ".env", False)]

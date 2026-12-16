@@ -1,0 +1,42 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="color-scheme" content="light">
+<meta name="theme-color" content="#faf8f3">
+<title>Clinician login · medplain</title>
+<link rel="stylesheet" href="/static/medplain.css">
+</head>
+<body>
+<header class="masthead">
+  <div class="shell masthead__inner">
+    <div class="masthead__brand">
+      <a class="wordmark" href="/">medplain</a>
+      <span class="masthead__tag">Clinician sign in</span>
+    </div>
+  </div>
+</header>
+<main class="shell login-page">
+  {% if error %}<div class="error" role="alert">{{ error }}</div>{% endif %}
+  <section class="login-card">
+    <p class="label">Review access</p>
+    <h1>Clinician login</h1>
+    <p>Sign in to record a named review and release a flagged plan.</p>
+    <form method="post" action="/clinician/login">
+      <input type="hidden" name="review_token" value="{{ review_token }}">
+      <div class="field">
+        <label for="username">Clinician username</label>
+        <input id="username" name="username" type="text" required autocomplete="username">
+      </div>
+      <div class="field">
+        <label for="password">Password</label>
+        <input id="password" name="password" type="password" required autocomplete="current-password">
+      </div>
+      <button class="btn" type="submit">Sign in</button>
+    </form>
+    <p class="gate__note"><a href="/">Return to the dashboard</a></p>
+  </section>
+</main>
+</body>
+</html>

@@ -754,6 +754,24 @@ details pre {
   margin: 0;
 }
 
+.login-page { max-width: 640px; padding-top: var(--s7); }
+.login-card {
+  display: grid;
+  gap: var(--s4);
+  padding: var(--s5);
+  border: 1px solid var(--rule);
+  background: var(--surface);
+}
+.login-card h1 {
+  margin: 0;
+  font-family: var(--serif);
+  font-size: var(--t-2xl);
+  font-weight: 600;
+}
+.login-card > p { margin: 0; color: var(--ink-2); }
+.login-card form { display: grid; gap: var(--s4); }
+.login-card input { min-height: 46px; }
+
 /* ---------- export ---------- */
 
 .export {

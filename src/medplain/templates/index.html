@@ -5,6 +5,7 @@
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <meta name="color-scheme" content="light">
 <meta name="theme-color" content="#faf8f3">
+<meta name="csrf-token" content="{{ csrf_token }}">
 <title>{% if result %}{{ result.verdict|capitalize }} · {{ result.summary_id }}{% else %}New care plan run{% endif %} · medplain</title>
 <link rel="stylesheet" href="/static/medplain.css">
 </head>
@@ -20,6 +21,7 @@
     <div class="masthead__meta">
       {% if result and result.summary_id %}<span class="summary">SUMMARY {{ result.summary_id }}</span><span class="sep" aria-hidden="true"></span>{% endif %}
       {% if result %}<a href="/">New summary</a>{% else %}<span>Synthetic data only</span>{% endif %}
+      {% if clinician_name %}<span>Clinician {{ clinician_name }}</span>{% else %}<a href="/clinician/login{% if result and result.review_required %}?review_token={{ result.review_token }}{% endif %}">Clinician login</a>{% endif %}
     </div>
   </div>
 </header>
@@ -192,12 +194,14 @@
       <ol class="reasons">
         {% for flag in result.review_flags %}<li><span class="n" aria-hidden="true">{{ '%02d'|format(loop.index) }}</span><span>{{ flag }}</span></li>{% endfor %}
       </ol>
+      {% if clinician_name %}
       <form class="gate__form" method="post" action="/review">
         <input type="hidden" name="review_token" value="{{ result.review_token }}">
+        <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
         <div class="field-row">
           <div class="field">
             <label for="reviewer">Reviewer name</label>
-            <input id="reviewer" name="reviewer" type="text" required maxlength="200" autocomplete="name">
+            <input id="reviewer" name="reviewer" type="text" required maxlength="200" autocomplete="name" value="{{ clinician_name }}">
           </div>
           <div class="field">
             <label for="review-note">Review note</label>
@@ -213,6 +217,10 @@
         </div>
         <p class="gate__note">The name and note are written to the review log with a timestamp. The PDF carries the same attribution.</p>
       </form>
+      {% else %}
+      <p class="gate__note">A clinician must sign in before recording this review. <a href="/clinician/login?review_token={{ result.review_token }}">Clinician login</a></p>
+      <span class="locked">Download disabled until reviewed</span>
+      {% endif %}
     </div>
   </section>
   {% endif %}

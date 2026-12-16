@@ -50,6 +50,49 @@ def test_provider_translation_model_defaults(monkeypatch) -> None:
     assert providers[1].translation_model == "llama-3.1-8b-instant"
 
 
+def test_single_gemini_api_key_environment_variable_is_supported(monkeypatch) -> None:
+    _configure_env(monkeypatch, gemini_keys="")
+    monkeypatch.delenv("GEMINI_API_KEYS", raising=False)
+    monkeypatch.setenv("GEMINI_API_KEY", "single-gemini-key")
+
+    providers = model._providers_from_env()
+
+    assert providers[0].api_keys == ("single-gemini-key",)
+
+
+def test_gemini_flash_404_falls_back_to_flash_lite(monkeypatch) -> None:
+    _configure_env(monkeypatch, gemini_keys="gemini-one")
+    response = ChatCompletion.model_validate(
+        {
+            "id": "chatcmpl-lite-fallback",
+            "choices": [
+                {
+                    "finish_reason": "stop",
+                    "index": 0,
+                    "message": {"content": "fallback response", "role": "assistant"},
+                }
+            ],
+            "created": 1,
+            "model": "gemini-3.5-flash-lite",
+            "object": "chat.completion",
+        }
+    )
+    first_client = _mock_provider_client(_status_error(404))
+    fallback_client = _mock_provider_client(response)
+    clients = iter((first_client, fallback_client))
+    monkeypatch.setattr(model, "OpenAI", lambda **kwargs: next(clients))
+
+    client = create_model_client()
+    result = client.chat.completions.create(messages=[{"role": "user", "content": "test"}])
+
+    assert result is response
+    assert first_client.chat.completions.create.call_args.kwargs["model"] == "gemini-3.5-flash"
+    assert fallback_client.chat.completions.create.call_args.kwargs["model"] == (
+        "gemini-3.5-flash-lite"
+    )
+    assert client.last_attempt.model == "gemini-3.5-flash-lite"
+
+
 def test_identical_gemini_request_uses_cached_response(monkeypatch, tmp_path) -> None:
     _configure_env(monkeypatch, gemini_keys="gemini-one")
     monkeypatch.setattr(model, "GEMINI_CACHE_DIR", tmp_path / "gemini-cache")
@@ -342,6 +385,7 @@ def test_bad_request_fails_over_immediately_to_groq(monkeypatch) -> None:
 
 def test_not_found_fails_over_immediately_to_groq(monkeypatch) -> None:
     _configure_env(monkeypatch, gemini_keys="gemini-one,gemini-two")
+    monkeypatch.setenv("GEMINI_MODEL", "custom-gemini-model")
     response = object()
     clients = [_mock_provider_client(_status_error(404)), _mock_provider_client(response)]
     created: list[dict[str, object]] = []

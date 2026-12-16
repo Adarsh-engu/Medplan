@@ -19,6 +19,7 @@ class ReviewRecord:
     timestamp: str
     flagged: tuple[str, ...]
     note: str
+    clinician: str | None = None
 
 
 class HumanReviewRequired(RuntimeError):
@@ -99,6 +100,7 @@ def load_review_record(
     timestamp = record.get("timestamp")
     note = record.get("note")
     flagged = record.get("flagged")
+    clinician = record.get("clinician")
     if (
         not isinstance(reviewer, str)
         or not reviewer.strip()
@@ -109,9 +111,13 @@ def load_review_record(
         or not isinstance(flagged, list)
         or any(not isinstance(item, str) for item in flagged)
         or not flagged
+        or (
+            clinician is not None
+            and (not isinstance(clinician, str) or not clinician.strip())
+        )
     ):
         return None
-    return ReviewRecord(summary_id, reviewer, timestamp, tuple(flagged), note)
+    return ReviewRecord(summary_id, reviewer, timestamp, tuple(flagged), note, clinician)
 
 
 def authorize_export(
@@ -139,11 +145,15 @@ def append_review_record(
     review_path: Path = REVIEW_LOG_PATH,
     pending_path: Path = PENDING_REVIEW_PATH,
     flagged: tuple[str, ...] | None = None,
+    clinician: str | None = None,
 ) -> ReviewRecord:
     reviewer = reviewer.strip()
     note = note.strip()
+    clinician = clinician.strip() if clinician is not None else None
     if not summary_id.strip() or not reviewer or not note:
         raise ValueError("summary ID, reviewer name, and review note are required")
+    if clinician == "":
+        raise ValueError("clinician name must not be blank")
     if flagged is None:
         pending = next(
             (record for record in _read_jsonl(pending_path) if record.get("id") == summary_id),
@@ -165,6 +175,7 @@ def append_review_record(
         datetime.now(timezone.utc).isoformat(timespec="seconds").replace("+00:00", "Z"),
         flagged,
         note,
+        clinician,
     )
     existing = [entry for entry in _read_jsonl(review_path) if entry.get("id") != summary_id]
     existing.append(asdict(record) | {"flagged": list(record.flagged)})

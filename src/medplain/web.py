@@ -13,8 +13,10 @@ from __future__ import annotations
 
 import base64
 import hashlib
+import hmac
 import html
 import json
+import os
 import re
 import secrets
 import threading
@@ -25,14 +27,15 @@ from pathlib import Path
 from typing import Any, Literal, Sequence
 
 from dotenv import load_dotenv
-from fastapi import FastAPI
+from fastapi import FastAPI, HTTPException
 from fastapi.middleware.cors import CORSMiddleware
-from fastapi.responses import HTMLResponse
+from fastapi.responses import HTMLResponse, RedirectResponse, Response
 from fastapi.staticfiles import StaticFiles
 from fastapi.templating import Jinja2Templates
 from pydantic import BaseModel, ConfigDict, Field, field_validator
 from starlette.concurrency import run_in_threadpool
 from starlette.datastructures import UploadFile
+from starlette.middleware.sessions import SessionMiddleware
 from starlette.requests import Request
 
 from medplain import review
@@ -52,6 +55,7 @@ from medplain.translate_te import translate_plan_items, translation_review_reaso
 
 MAX_UPLOAD_BYTES = 200_000
 PROJECT_ROOT = Path(__file__).resolve().parents[2]
+load_dotenv(dotenv_path=PROJECT_ROOT / ".env", override=False)
 TEMPLATE_DIR = Path(__file__).resolve().parent / "templates"
 STATIC_DIR = Path(__file__).resolve().parent / "static"
 PATIENT_ACCOUNTS_PATH = PROJECT_ROOT / ".cache" / "patient-accounts.jsonl"
@@ -75,6 +79,16 @@ _BASE_PATIENT_ACCOUNTS: tuple[dict[str, Any], ...] = (
 
 templates = Jinja2Templates(directory=str(TEMPLATE_DIR))
 app = FastAPI(title="medplain")
+app.add_middleware(
+    SessionMiddleware,
+    secret_key=os.getenv(
+        "MEDPLAIN_SESSION_SECRET",
+        "medplain-local-session-secret-change-me",
+    ),
+    session_cookie="medplain_session",
+    same_site="lax",
+    https_only=False,
+)
 app.mount("/static", StaticFiles(directory=str(STATIC_DIR)), name="static")
 app.add_middleware(
     CORSMiddleware,
@@ -542,18 +556,106 @@ def _context(**overrides: object) -> dict[str, object]:
     return context
 
 
+def _clinician_name(request: Request) -> str | None:
+    clinician = request.session.get("clinician_user")
+    return clinician if isinstance(clinician, str) and clinician else None
+
+
+def _dashboard_login_redirect(request: Request) -> RedirectResponse | None:
+    if _clinician_name(request) is not None:
+        return None
+    return RedirectResponse("/clinician/login", status_code=303)
+
+
 def _page(request: Request, context: dict[str, object], status_code: int = 200) -> HTMLResponse:
+    page_context = dict(context)
+    clinician = _clinician_name(request)
+    if clinician is not None:
+        csrf_token = request.session.get("csrf_token")
+        if not isinstance(csrf_token, str) or not csrf_token:
+            csrf_token = secrets.token_urlsafe(32)
+            request.session["csrf_token"] = csrf_token
+        page_context["clinician_name"] = clinician
+        page_context["csrf_token"] = csrf_token
+    else:
+        page_context["clinician_name"] = ""
+        page_context["csrf_token"] = ""
     return templates.TemplateResponse(
         request=request,
         name="index.html",
-        context=context,
+        context=page_context,
         status_code=status_code,
     )
 
 
 @app.get("/", response_class=HTMLResponse)
-def index(request: Request) -> HTMLResponse:
+def index(request: Request) -> Response:
+    redirect = _dashboard_login_redirect(request)
+    if redirect is not None:
+        return redirect
     return _page(request, _context())
+
+
+def _login_page(
+    request: Request,
+    *,
+    error: str = "",
+    review_token: str = "",
+    status_code: int = 200,
+) -> HTMLResponse:
+    return templates.TemplateResponse(
+        request=request,
+        name="clinician_login.html",
+        context={"error": error, "review_token": review_token},
+        status_code=status_code,
+    )
+
+
+@app.get("/clinician/login", response_class=HTMLResponse)
+def clinician_login_page(request: Request, review_token: str = "") -> HTMLResponse:
+    if _clinician_name(request) is not None:
+        pending = _PENDING_WEB_RUNS.get(review_token)
+        if pending is not None:
+            return _page(
+                request,
+                _context(result=pending.result, source_text=pending.source_text),
+            )
+        return RedirectResponse("/", status_code=303)
+    return _login_page(request, review_token=review_token)
+
+
+@app.post("/clinician/login", response_class=HTMLResponse)
+async def clinician_login(request: Request) -> HTMLResponse:
+    form = await request.form()
+    username = form.get("username")
+    password = form.get("password")
+    review_token = form.get("review_token")
+    token = review_token if isinstance(review_token, str) else ""
+    expected_user = os.getenv("MEDPLAIN_CLINICIAN_USER", "clinician")
+    expected_password = os.getenv("MEDPLAIN_CLINICIAN_PASSWORD", "medplain-demo")
+    valid_user = isinstance(username, str) and hmac.compare_digest(username, expected_user)
+    valid_password = isinstance(password, str) and hmac.compare_digest(
+        password,
+        expected_password,
+    )
+    if not valid_user or not valid_password:
+        return _login_page(
+            request,
+            error="The clinician username or password is not correct.",
+            review_token=token,
+            status_code=401,
+        )
+
+    request.session.clear()
+    request.session["clinician_user"] = expected_user
+    request.session["csrf_token"] = secrets.token_urlsafe(32)
+    pending = _PENDING_WEB_RUNS.get(token)
+    if pending is not None:
+        return _page(
+            request,
+            _context(result=pending.result, source_text=pending.source_text),
+        )
+    return RedirectResponse("/", status_code=303)
 
 
 @app.post(
@@ -594,7 +696,10 @@ def api_patients() -> PatientAccountsResponse:
 
 
 @app.post("/run", response_class=HTMLResponse)
-async def run_form(request: Request) -> HTMLResponse:
+async def run_form(request: Request) -> Response:
+    redirect = _dashboard_login_redirect(request)
+    if redirect is not None:
+        return redirect
     form = await request.form()
     summary = form.get("summary")
     text = summary.strip() if isinstance(summary, str) else ""
@@ -637,7 +742,10 @@ async def run_form(request: Request) -> HTMLResponse:
 
 
 @app.post("/assign", response_class=HTMLResponse)
-async def assign_patient(request: Request) -> HTMLResponse:
+async def assign_patient(request: Request) -> Response:
+    redirect = _dashboard_login_redirect(request)
+    if redirect is not None:
+        return redirect
     form = await request.form()
     token = form.get("assignment_token")
     pending = _ASSIGNABLE_WEB_RUNS.get(token) if isinstance(token, str) else None
@@ -706,7 +814,18 @@ async def assign_patient(request: Request) -> HTMLResponse:
 
 @app.post("/review", response_class=HTMLResponse)
 async def submit_review(request: Request) -> HTMLResponse:
+    clinician = _clinician_name(request)
+    if clinician is None:
+        raise HTTPException(status_code=401, detail="Clinician login is required.")
     form = await request.form()
+    csrf_token = form.get("csrf_token")
+    expected_csrf_token = request.session.get("csrf_token")
+    if (
+        not isinstance(csrf_token, str)
+        or not isinstance(expected_csrf_token, str)
+        or not hmac.compare_digest(csrf_token, expected_csrf_token)
+    ):
+        raise HTTPException(status_code=403, detail="CSRF token is invalid.")
     token = form.get("review_token")
     pending = _PENDING_WEB_RUNS.get(token) if isinstance(token, str) else None
     if pending is None:
@@ -735,6 +854,7 @@ async def submit_review(request: Request) -> HTMLResponse:
             review_path=review.REVIEW_LOG_PATH,
             pending_path=review.PENDING_REVIEW_PATH,
             flagged=tuple(pending.result.review_flags),
+            clinician=clinician,
         )
         fridge_pdf = build_fridge_sheet_pdf(
             pending.plan,

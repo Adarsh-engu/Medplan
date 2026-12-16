@@ -144,7 +144,12 @@ def _providers_from_env() -> tuple[Provider, ...]:
 
     provider_settings = {
         "gemini": (
-            _comma_separated_keys(os.getenv("GEMINI_API_KEYS")),
+            tuple(
+                dict.fromkeys(
+                    _comma_separated_keys(os.getenv("GEMINI_API_KEY"))
+                    + _comma_separated_keys(os.getenv("GEMINI_API_KEYS"))
+                )
+            ),
             os.getenv(
                 "GEMINI_BASE_URL",
                 "https://generativelanguage.googleapis.com/v1beta/openai/",
@@ -272,6 +277,19 @@ class CompletionRouter:
                     failures.append(f"{provider.name} {model_name} key {key_index}: {reason}")
                     provider_failure = (key_index, reason)
                     connection_errors = 0
+                    if (
+                        status_code == 404
+                        and provider.name == "gemini"
+                        and model_role != "translation"
+                        and provider.model == "gemini-3.5-flash"
+                        and provider.translation_model
+                        and resolved_model == provider.model
+                    ):
+                        resolved_model = provider.translation_model
+                        cache_path = _gemini_cache_path(resolved_model, request)
+                        provider_failure = None
+                        server_error_retries = 0
+                        continue
                     if status_code != 429:
                         key_state.consecutive_429s = 0
                         key_state.cooldown_until = 0.0
