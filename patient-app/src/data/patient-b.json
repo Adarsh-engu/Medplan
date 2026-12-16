@@ -1,0 +1,146 @@
+{
+  "id": "patient-b",
+  "language": "en",
+  "review": {
+    "verified": true,
+    "flags": [],
+    "reviewer": null,
+    "timestamp": null
+  },
+  "diagnosisSummary": {
+    "source_quote": "Type 2 diabetes mellitus, newly diagnosed, with hyperglycemia. Blood glucose\nimproved during the stay, and the patient is stable for discharge home.",
+    "text": "The patient was discharged with a new diagnosis of type 2 diabetes mellitus accompanied by hyperglycemia. Blood glucose levels improved during the hospitalization and the patient was stable for discharge home."
+  },
+  "medications": [
+    {
+      "source_quote": "- Metformin 500 mg by mouth twice daily with food.",
+      "name": "Metformin",
+      "dose": "500 mg",
+      "frequency": "twice a day",
+      "duration_days": null,
+      "duration_text": null,
+      "route": null,
+      "with_food": true,
+      "plain_language_purpose": "keeps your blood sugar under control"
+    },
+    {
+      "source_quote": "- Amlodipine 5 mg by mouth once daily for blood pressure.",
+      "name": "Amlodipine",
+      "dose": "5 mg",
+      "frequency": "once daily",
+      "duration_days": null,
+      "duration_text": null,
+      "route": null,
+      "with_food": null,
+      "plain_language_purpose": "lowers blood pressure"
+    }
+  ],
+  "warnings": [
+    {
+      "text": "Call your clinician for persistent vomiting or unusually high home blood sugar.",
+      "source_quote": "Call your clinician for persistent vomiting or unusually high home blood sugar."
+    },
+    {
+      "text": "Seek urgent care for chest pain or difficulty breathing.",
+      "source_quote": "Seek urgent care for chest pain or difficulty breathing."
+    }
+  ],
+  "followUps": [
+    {
+      "source_quote": "See your primary care clinician in 2 weeks to review blood sugar readings and\nmedications.",
+      "instruction": "See your primary care clinician in 2 weeks to review blood sugar readings and\nmedications.",
+      "when": "in 2 weeks",
+      "bring": []
+    }
+  ],
+  "lifestyleAdvice": [
+    {
+      "source_quote": "Choose balanced meals, limit sugary drinks, and take a short walk most days as\ntolerated.",
+      "text": "Choose balanced meals, limit sugary drinks, and take a short walk most days as\ntolerated."
+    },
+    {
+      "source_quote": "Drink water regularly.",
+      "text": "Drink water regularly."
+    }
+  ],
+  "instructions": [],
+  "diet": [],
+  "stopMedicines": [],
+  "woundCare": [],
+  "continuePreviousMedications": false,
+  "patientText": "Diagnosis: The patient was discharged with a new diagnosis of type 2 diabetes mellitus accompanied by hyperglycemia. Blood glucose levels improved during the hospitalization and the patient was stable for discharge home.\nYour medicines\n- Metformin (keeps your blood sugar under control): Take 500 mg twice a day with food.\n- Amlodipine (lowers blood pressure): Take 5 mg once daily.\n\nWatch out for\n- Call your clinician for persistent vomiting or unusually high home blood sugar.\n- Seek urgent care for chest pain or difficulty breathing.\n\nYour next visit\n- See your primary care clinician in 2 weeks to review blood sugar readings and\nmedications.\n\nDaily habits\n- Choose balanced meals, limit sugary drinks, and take a short walk most days as\ntolerated.\n- Drink water regularly.",
+  "sourceText": "DISCHARGE SUMMARY\n\nPatient: Synthetic patient\nAdmission: 2025-02-10\nDischarge: 2025-02-12\n\nReason for admission:\nThe patient was admitted for elevated blood glucose and increased thirst.\n\nDischarge diagnosis:\nType 2 diabetes mellitus, newly diagnosed, with hyperglycemia. Blood glucose\nimproved during the stay, and the patient is stable for discharge home.\n\nDischarge medications:\n- Metformin 500 mg by mouth twice daily with food. Continue until reviewed by\n  your clinician.\n- Amlodipine 5 mg by mouth once daily for blood pressure. Check blood pressure\n  at home if a monitor is available.\n\nCare instructions:\nChoose balanced meals, limit sugary drinks, and take a short walk most days as\ntolerated. Drink water regularly.\n\nWhen to seek help:\nCall your clinician for persistent vomiting or unusually high home blood sugar.\nSeek urgent care for chest pain or difficulty breathing.\n\nFollow-up:\nSee your primary care clinician in 2 weeks to review blood sugar readings and\nmedications.\n",
+  "timetable": [
+    {
+      "medicine": "Metformin",
+      "dose": "500 mg",
+      "frequency": "twice a day",
+      "duration": "",
+      "slots": {
+        "morning": "500 mg",
+        "afternoon": "",
+        "night": "500 mg",
+        "asNeeded": ""
+      }
+    },
+    {
+      "medicine": "Amlodipine",
+      "dose": "5 mg",
+      "frequency": "once daily",
+      "duration": "",
+      "slots": {
+        "morning": "5 mg",
+        "afternoon": "",
+        "night": "",
+        "asNeeded": ""
+      }
+    }
+  ],
+  "fridgeSheet": {
+    "title": "Medicine schedule",
+    "diagnosis": "The patient was discharged with a new diagnosis of type 2 diabetes mellitus accompanied by hyperglycemia. Blood glucose levels improved during the hospitalization and the patient was stable for discharge home.",
+    "medicines": [
+      {
+        "medicine": "Metformin",
+        "dose": "500 mg",
+        "frequency": "twice a day",
+        "duration": "",
+        "slots": {
+          "morning": "500 mg",
+          "afternoon": "",
+          "night": "500 mg",
+          "asNeeded": ""
+        }
+      },
+      {
+        "medicine": "Amlodipine",
+        "dose": "5 mg",
+        "frequency": "once daily",
+        "duration": "",
+        "slots": {
+          "morning": "5 mg",
+          "afternoon": "",
+          "night": "",
+          "asNeeded": ""
+        }
+      }
+    ],
+    "warnings": [
+      "Call your clinician for persistent vomiting or unusually high home blood sugar.",
+      "Seek urgent care for chest pain or difficulty breathing."
+    ],
+    "stopMedicines": [],
+    "followUps": [
+      {
+        "source_quote": "See your primary care clinician in 2 weeks to review blood sugar readings and\nmedications.",
+        "instruction": "See your primary care clinician in 2 weeks to review blood sugar readings and\nmedications.",
+        "when": "in 2 weeks",
+        "bring": []
+      }
+    ],
+    "continuePreviousMedications": false
+  },
+  "fridgePdf": "assets/fridge-sheets/patient-b.pdf",
+  "patientTextEn": "Diagnosis: The patient was discharged with a new diagnosis of type 2 diabetes mellitus accompanied by hyperglycemia. Blood glucose levels improved during the hospitalization and the patient was stable for discharge home.\nYour medicines\n- Metformin (keeps your blood sugar under control): Take 500 mg twice a day with food.\n- Amlodipine (lowers blood pressure): Take 5 mg once daily.\n\nWatch out for\n- Call your clinician for persistent vomiting or unusually high home blood sugar.\n- Seek urgent care for chest pain or difficulty breathing.\n\nYour next visit\n- See your primary care clinician in 2 weeks to review blood sugar readings and\nmedications.\n\nDaily habits\n- Choose balanced meals, limit sugary drinks, and take a short walk most days as\ntolerated.\n- Drink water regularly.",
+  "patientTextTe": "మీ ఆరోగ్యం: మీరు కొత్తగా టైప్ 2 డయాబెటిస్ మెల్లిటస్ అనే నిర్ధారణతో, అధిక రక్త చక్కెరతో విడుదలయ్యారు.\nఆసుపత్రిలో రక్త చక్కెర స్థాయిలు మెరుగయ్యాయి.\nమీరు ఇంటికి పంపించడానికి స్థిరంగా ఉన్నారు.\nమీ మందులు\n- Metformin 500 mg (మీ రక్త చక్కెరను నియంత్రించడంలో సహాయపడుతుంది.): రోజుకు రెండు సార్లు, భోజనంతో తీసుకోండి.\n- Amlodipine 5 mg (రక్తపోటు తగ్గిస్తుంది): రోజుకు ఒకసారి వాడండి.\n\nజాగ్రత్తగా ఉండండి\n- మీరు నిరంతర వాంతులు లేదా ఇంట్లో రక్త చక్కెర చాలా ఎక్కువగా ఉంటే, మీ క్లినిషియన్‌కు కాల్ చేయండి.\n- మీకు ఛాతి నొప్పి లేదా శ్వాసలో ఇబ్బంది ఉంటే, వెంటనే వైద్య సహాయం తీసుకోండి.\n\nతదుపరి సందర్శన\n- మీరు 2 వారాల్లో ప్రాథమిక సంరక్షణ వైద్యుడిని చూడండి.\nరక్త చక్కెర కొలతలు మరియు మందులను చూపించండి.\n\nరోజువారీ అలవాట్లు\n- మీరు సమతుల్య భోజనాలు ఎంచుకోండి.\nమీరు చక్కెర పానీయాలను పరిమితం చేయండి.\nమీరు సాధ్యమైనంత వరకు ఎక్కువ రోజులు చిన్న నడక తీసుకోండి.\n- మీరు నీరు తాగండి"
+}
