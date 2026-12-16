@@ -33,6 +33,17 @@ def mock_client(*outputs: str) -> MagicMock:
     return client
 
 
+def test_translation_prompts_preserve_source_digits_and_dates() -> None:
+    for prompt in (
+        translation_module.SYSTEM_PROMPT,
+        translation_module._BATCH_SYSTEM_PROMPT,
+    ):
+        assert "date from the source unchanged" in prompt
+        assert "Arabic digits (0-9)" in prompt
+        assert "never spell them out in Telugu" in prompt
+        assert "omit them" in prompt
+
+
 def test_valid_telugu_translation_passes_guards() -> None:
     source = "Call your clinician in 2 weeks."
     translated = "2 వారాల్లో వైద్యుడిని సంప్రదించండి."

@@ -24,8 +24,11 @@ instruction per sentence. Prefer everyday words: మందు, తినండ�
 ఔషధం, సేవించండి, సమర్పించండి, Sanskritised or legal Telugu. Vary the natural closing
 verb across medication instructions instead of ending every line the same way.
 Text between protected-token brackets must be copied exactly; translate all other English words.
-Keep every number, medicine name, dose, unit, and doctor name exactly as written. Do not add,
-remove, or soften anything. If a warning says to seek urgent care, say it just as strongly.
+Copy every numeral, dose, unit, and date from the source unchanged into the Telugu output.
+Keep all digits exactly as Arabic digits (0-9): never spell them out in Telugu, convert them
+to words, omit them, or change their formatting. Keep every medicine name and doctor name
+exactly as written. Do not add, remove, or soften anything. If a warning says to seek urgent
+care, say it just as strongly.
 Output only Telugu text and protected tokens.
 """
 _BATCH_SYSTEM_PROMPT = """Translate each item into simple everyday spoken Telugu (వ్యవహారిక భాష)
@@ -33,7 +36,11 @@ for a patient's family. Address the patient directly as మీరు; never refe
 third person as రోగి. Use short spoken sentences, one instruction per sentence. Prefer everyday
 words: మందు, తినండి, చూపించండి. Do not use ఔషధం, సేవించండి, సమర్పించండి, Sanskritised or legal
 Telugu. Vary the natural closing verb across medication instructions instead of ending every line
-the same way. Keep every number, medicine name, dose, unit, and doctor name exactly as written.
+the same way. Copy every numeral, dose, unit, and date from the source unchanged into the Telugu
+output.
+Keep all digits exactly as Arabic digits (0-9): never spell them out in Telugu, convert them
+to words, omit them, or change their formatting. Keep every medicine name and doctor name
+exactly as written.
 Text between protected-token brackets must be copied exactly; translate all other English words.
 Do not add, remove, or soften anything. If a warning says to seek urgent care, say it just as
 strongly. Return only a JSON array of translated strings, with exactly the same length and order
@@ -42,7 +49,7 @@ as the input. No markdown or explanation.
 
 TRANSLATION_CACHE_DIR = Path(__file__).resolve().parents[2] / ".cache" / "translate"
 TRANSLATION_LANGUAGE = "te"
-_TRANSLATION_PROMPT_VERSION = "spoken-direct-v1"
+_TRANSLATION_PROMPT_VERSION = "spoken-direct-v2"
 _BATCH_PROMPT = "Translate each JSON array item in order:\n"
 
 _DIGITS = re.compile(r"\d+")
