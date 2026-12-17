@@ -11,6 +11,7 @@ from medplain import review
 from medplain.check import FaithfulnessReport, check_faithfulness
 from medplain.fridge_sheet import build_fridge_sheet_pdf, summary_id_from_text
 from medplain.model import ModelUnavailableError, create_model_client
+from medplain.paths import repo_root
 from medplain.planner import NeedsReview, extract_care_plan
 from medplain.render_english import render_english
 from medplain.render_telugu import render_telugu
@@ -24,7 +25,7 @@ from medplain.translate_te import (
     translation_review_reasons,
 )
 
-PROJECT_ROOT = Path(__file__).resolve().parents[2]
+PROJECT_ROOT = repo_root()
 
 
 def _positive_int(value: str) -> int:
@@ -109,6 +110,8 @@ def main(argv: list[str] | None = None) -> int:
         if args.file is not None:
             parser.error("--file can only be used with --check")
         output_path = args.out or default_output_path(args.split)
+        if not output_path.is_absolute():
+            output_path = repo_root() / output_path
         return export_submission(
             args.split,
             output_path,

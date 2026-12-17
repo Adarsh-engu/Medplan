@@ -7,7 +7,7 @@ import httpx
 import pytest
 from openai import APIStatusError
 
-from medplain import model, submit
+from medplain import model, paths, submit
 from medplain.schema import CarePlan
 
 
@@ -513,8 +513,26 @@ def test_date_parser_handles_organiser_date_formats(source_date: str, expected: 
     assert submit._date_as_iso(source_date) == expected
 
 
-def test_default_test_output_path() -> None:
+def test_default_test_output_path(tmp_path: Path, monkeypatch) -> None:
     assert submit.default_output_path("test") == Path("submission") / "H2_predictions.jsonl"
+
+    outer = tmp_path
+    code = outer / "FULL_CODE"
+    module_file = code / "src" / "medplain" / "paths.py"
+    module_file.parent.mkdir(parents=True)
+    module_file.touch()
+    (code / "pyproject.toml").touch()
+    (outer / "submission").mkdir()
+
+    monkeypatch.setattr(paths, "__file__", str(module_file))
+    paths.code_root.cache_clear()
+    paths.repo_root.cache_clear()
+    try:
+        assert paths.code_root() == code
+        assert paths.repo_root() == outer
+    finally:
+        paths.code_root.cache_clear()
+        paths.repo_root.cache_clear()
 
 
 def test_flesch_kincaid_grade_formula_and_empty_text() -> None:

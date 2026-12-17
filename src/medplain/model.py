@@ -21,7 +21,9 @@ from openai import (
 from openai.types.chat import ChatCompletion
 from pydantic import ValidationError
 
-GEMINI_CACHE_DIR = Path(__file__).resolve().parents[2] / ".cache" / "gemini"
+from medplain.paths import code_root
+
+GEMINI_CACHE_DIR = code_root() / ".cache" / "gemini"
 _COMPLETION_TIMEOUT = httpx.Timeout(
     connect=20.0,
     read=60.0,

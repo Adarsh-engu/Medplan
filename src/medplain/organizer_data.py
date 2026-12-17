@@ -8,7 +8,9 @@ from pathlib import Path
 
 from dotenv import load_dotenv
 
-PROJECT_ROOT = Path(__file__).resolve().parents[2]
+from medplain.paths import repo_root
+
+PROJECT_ROOT = repo_root()
 DEFAULT_H2_DATA_DIR = Path("data") / "H2_Discharge_Summary_to_Care_Plan"
 _SUMMARY_ID = re.compile(r"^[A-Za-z0-9_-]+$")
 

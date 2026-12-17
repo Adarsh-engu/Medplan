@@ -14,6 +14,7 @@ from typing import Callable
 from openai import OpenAI
 
 from medplain.model import _TRANSLATION_TIMEOUT, CompletionRouter, create_model_client
+from medplain.paths import code_root
 from medplain.schema import CarePlan
 from medplain.telugu_terms import food_phrase, lookup_telugu_phrase
 
@@ -72,7 +73,7 @@ Return only a JSON array of translated strings, with exactly the same length and
 as the input. No markdown or explanation.
 """
 
-TRANSLATION_CACHE_DIR = Path(__file__).resolve().parents[2] / ".cache" / "translate"
+TRANSLATION_CACHE_DIR = code_root() / ".cache" / "translate"
 
 TRANSLATION_LANGUAGE = "te"
 _TRANSLATION_PROMPT_VERSION = "spoken-direct-v7"

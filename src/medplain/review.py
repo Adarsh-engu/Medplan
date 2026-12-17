@@ -6,8 +6,9 @@ from datetime import datetime, timezone
 from pathlib import Path
 
 from medplain.check import FaithfulnessReport
+from medplain.paths import repo_root
 
-PROJECT_ROOT = Path(__file__).resolve().parents[2]
+PROJECT_ROOT = repo_root()
 REVIEW_LOG_PATH = PROJECT_ROOT / "reviews.jsonl"
 PENDING_REVIEW_PATH = PROJECT_ROOT / ".cache" / "review-pending.jsonl"
 

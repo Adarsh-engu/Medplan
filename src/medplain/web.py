@@ -47,6 +47,7 @@ from medplain.fridge_sheet import (
     summary_id_from_text,
 )
 from medplain.model import create_model_client
+from medplain.paths import repo_root
 from medplain.planner import NeedsReview, extract_care_plan
 from medplain.render_english import render_english
 from medplain.render_telugu import render_telugu
@@ -54,7 +55,7 @@ from medplain.schema import CarePlan
 from medplain.translate_te import translate_plan_items, translation_review_reasons
 
 MAX_UPLOAD_BYTES = 200_000
-PROJECT_ROOT = Path(__file__).resolve().parents[2]
+PROJECT_ROOT = repo_root()
 load_dotenv(dotenv_path=PROJECT_ROOT / ".env", override=False)
 TEMPLATE_DIR = Path(__file__).resolve().parent / "templates"
 STATIC_DIR = Path(__file__).resolve().parent / "static"

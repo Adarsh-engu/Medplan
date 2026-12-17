@@ -13,13 +13,14 @@ from typing import Any
 
 from medplain.model import create_model_client
 from medplain.organizer_data import load_summary, load_summary_ids
+from medplain.paths import repo_root
 from medplain.planner import NeedsReview, extract_care_plan, normalize_medication_dose
 from medplain.render_english import render_english
 from medplain.render_telugu import render_telugu
 from medplain.schema import CarePlan, Medication
 from medplain.translate_te import translate_plan_items
 
-PROJECT_ROOT = Path(__file__).resolve().parents[2]
+PROJECT_ROOT = repo_root()
 _DATE_TEXT_PATTERN = (
     r"(?:\d{4}-\d{1,2}-\d{1,2}|"
     r"\d{1,2}[./-]\d{1,2}[./-]\d{2,4}|"
