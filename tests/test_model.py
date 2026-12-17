@@ -42,12 +42,14 @@ def _configure_env(monkeypatch, *, gemini_keys: str, groq_key: str = "groq-key")
 def test_provider_translation_model_defaults(monkeypatch) -> None:
     _configure_env(monkeypatch, gemini_keys="gemini-one")
     monkeypatch.delenv("GEMINI_TRANSLATE_MODEL", raising=False)
+    monkeypatch.delenv("GROQ_MODEL", raising=False)
     monkeypatch.delenv("GROQ_TRANSLATE_MODEL", raising=False)
 
     providers = model._providers_from_env()
 
     assert providers[0].translation_model == "gemini-3.5-flash-lite"
-    assert providers[1].translation_model == "llama-3.1-8b-instant"
+    assert providers[1].model == "openai/gpt-oss-120b"
+    assert providers[1].translation_model == "openai/gpt-oss-20b"
 
 
 def test_single_gemini_api_key_environment_variable_is_supported(monkeypatch) -> None:

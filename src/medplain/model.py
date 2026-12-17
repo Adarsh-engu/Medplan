@@ -160,8 +160,8 @@ def _providers_from_env() -> tuple[Provider, ...]:
         "groq": (
             _comma_separated_keys(os.getenv("GROQ_API_KEY")),
             os.getenv("GROQ_BASE_URL", "https://api.groq.com/openai/v1"),
-            os.getenv("GROQ_MODEL", "llama-3.3-70b-versatile"),
-            os.getenv("GROQ_TRANSLATE_MODEL", "llama-3.1-8b-instant"),
+            os.getenv("GROQ_MODEL", "openai/gpt-oss-120b"),
+            os.getenv("GROQ_TRANSLATE_MODEL", "openai/gpt-oss-20b"),
         ),
     }
     return tuple(Provider(name, *provider_settings[name]) for name in provider_order)
