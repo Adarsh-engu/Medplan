@@ -1,42 +1,243 @@
 <!doctype html>
 <html lang="en">
 <head>
-<meta charset="utf-8">
-<meta name="viewport" content="width=device-width, initial-scale=1">
-<meta name="color-scheme" content="light">
-<meta name="theme-color" content="#faf8f3">
-<title>Clinician login · medplain</title>
-<link rel="stylesheet" href="/static/medplain.css">
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="color-scheme" content="light">
+  <meta name="theme-color" content="#0f5c45">
+  <title>Clinician login · medplain</title>
+  <link rel="stylesheet" href="/static/medplain.css">
+  <style>
+    :root {
+      --emerald-deep: #0b4634;
+      --emerald-primary: #0f5c45;
+      --ink-dark: #14221d;
+      --ink-muted: #52635d;
+    }
+    body.login-shell {
+      margin: 0; min-height: 100vh; background: #f3f5f2;
+      display: flex; flex-direction: column;
+      font-family: "IBM Plex Sans", -apple-system, BlinkMacSystemFont, sans-serif;
+      color: var(--ink-dark);
+    }
+    .toast-alert {
+      position: fixed; top: 22px; right: 22px; z-index: 1000; max-width: 380px;
+      background: rgba(255, 255, 255, 0.96); backdrop-filter: blur(12px);
+      border-left: 4px solid #dc2626; border-radius: 14px; padding: 14px 16px;
+      box-shadow: 0 12px 30px rgba(15, 23, 42, 0.14); display: flex; gap: 12px;
+      transition: opacity 0.4s ease, transform 0.4s ease;
+    }
+    .toast-alert.is-hiding { opacity: 0; transform: translateY(-10px); pointer-events: none; }
+    .toast-alert__icon { color: #dc2626; font-weight: 700; font-size: 16px; }
+    .toast-alert__body { flex: 1; font-size: 13.5px; line-height: 1.45; color: #7f1d1d; font-weight: 500; }
+    .toast-alert__close { background: none; border: none; color: #9ca3af; cursor: pointer; font-size: 18px; padding: 0; }
+
+    .split-stage { flex: 1; display: flex; align-items: center; justify-content: center; padding: 24px 20px; }
+    .split-card {
+      width: 100%; max-width: 1060px; min-height: 600px; background: #ffffff;
+      border-radius: 26px; box-shadow: 0 24px 60px rgba(15, 92, 69, 0.09);
+      border: 1px solid rgba(15, 92, 69, 0.08);
+      display: grid; grid-template-columns: 1fr 1fr; overflow: hidden;
+    }
+
+    /* Left Form Panel */
+    .split-form { padding: 44px 46px; display: flex; flex-direction: column; justify-content: space-between; background: #ffffff; }
+    .form-brand { display: flex; align-items: center; justify-content: space-between; }
+    .form-brand a { font-family: "Source Serif 4", Georgia, serif; font-size: 23px; font-weight: 700; color: var(--emerald-primary); text-decoration: none; display: inline-flex; align-items: center; gap: 9px; }
+    .form-brand__square { width: 11px; height: 11px; background: var(--emerald-primary); border-radius: 3px; }
+    .form-brand__tag { font-size: 11px; font-weight: 600; text-transform: uppercase; letter-spacing: 0.08em; color: var(--emerald-primary); background: #ecf6f2; padding: 5px 12px; border-radius: 999px; }
+    .form-header { margin: 26px 0 24px; }
+    .form-header h1 { font-family: "Source Serif 4", Georgia, serif; font-size: 34px; line-height: 1.15; font-weight: 600; margin: 0 0 8px; }
+    .form-header p { font-size: 14.5px; line-height: 1.55; color: var(--ink-muted); margin: 0; }
+
+    .modern-field { margin-bottom: 18px; }
+    .modern-field label { display: block; font-size: 11.5px; font-weight: 600; text-transform: uppercase; letter-spacing: 0.06em; color: var(--ink-muted); margin-bottom: 7px; }
+    .input-wrap { position: relative; display: flex; align-items: center; }
+    .modern-field input {
+      width: 100%; height: 48px; padding: 0 16px; border-radius: 14px;
+      border: 1.5px solid #dce3e0; background: #fafcfb; font-size: 14.5px;
+      color: var(--ink-dark); box-sizing: border-box; transition: all 0.2s ease;
+    }
+    .modern-field input:focus { outline: none; border-color: var(--emerald-primary); background: #ffffff; box-shadow: 0 0 0 4px rgba(15, 92, 69, 0.11); }
+    .toggle-pw { position: absolute; right: 14px; background: none; border: none; color: var(--ink-muted); font-size: 12.5px; font-weight: 600; cursor: pointer; }
+
+    .btn-emerald {
+      width: 100%; height: 48px; margin-top: 10px; border: none; border-radius: 999px;
+      background: var(--emerald-primary); color: #ffffff; font-size: 15px;
+      font-weight: 600; cursor: pointer; box-shadow: 0 8px 20px rgba(15, 92, 69, 0.22);
+      transition: background 0.2s ease;
+    }
+    .btn-emerald:hover { background: var(--emerald-deep); }
+
+    .form-footer { margin-top: 26px; padding-top: 16px; border-top: 1px solid #eef2f0; display: flex; align-items: center; justify-content: space-between; font-size: 13px; color: var(--ink-muted); }
+    .form-footer a { color: var(--emerald-primary); text-decoration: none; font-weight: 600; }
+
+    /* Right Rolling Showcase Panel with Botanical Backdrop */
+    .split-glass-side {
+      position: relative;
+      background:
+              radial-gradient(circle at 20% 20%, #d1fae5 0%, transparent 52%),
+              radial-gradient(circle at 85% 25%, #6ee7b7 0%, transparent 48%),
+              radial-gradient(circle at 75% 85%, #0f5c45 0%, transparent 65%),
+              linear-gradient(155deg, #e6f4ee 0%, #9fd4be 48%, #1d6b52 100%);
+      padding: 36px; display: flex; flex-direction: column; align-items: center; justify-content: center; overflow: hidden;
+    }
+    .botanical-backdrop {
+      position: absolute; inset: 0; width: 100%; height: 100%;
+      pointer-events: none; z-index: 1; opacity: 0.42;
+    }
+    .orb-1 { position: absolute; width: 250px; height: 250px; border-radius: 50%; background: rgba(255, 255, 255, 0.45); filter: blur(28px); top: 40px; left: 30px; pointer-events: none; z-index: 1; }
+
+    .carousel-viewport { position: relative; z-index: 2; width: 100%; max-width: 375px; min-height: 270px; }
+    .frosted-slide {
+      position: absolute; inset: 0;
+      background: rgba(255, 255, 255, 0.66); backdrop-filter: blur(18px); -webkit-backdrop-filter: blur(18px);
+      border: 1.5px solid rgba(255, 255, 255, 0.88); border-radius: 22px; padding: 24px;
+      box-shadow: 0 20px 45px rgba(10, 63, 47, 0.14);
+      opacity: 0; transform: translateY(16px) scale(0.97); pointer-events: none;
+      transition: opacity 0.55s cubic-bezier(0.16, 1, 0.3, 1), transform 0.55s cubic-bezier(0.16, 1, 0.3, 1);
+    }
+    .frosted-slide.is-active { opacity: 1; transform: translateY(0) scale(1); pointer-events: auto; }
+
+    .slide-top { display: flex; align-items: center; justify-content: space-between; margin-bottom: 16px; }
+    .pulse-pill { display: inline-flex; align-items: center; gap: 7px; background: rgba(255, 255, 255, 0.92); padding: 5px 12px; border-radius: 999px; font-size: 11px; font-weight: 700; color: var(--emerald-primary); letter-spacing: 0.04em; }
+    .pulse-dot { width: 8px; height: 8px; border-radius: 50%; background: #10b981; animation: pulseRing 2s infinite; }
+    @keyframes pulseRing { 0%, 100% { box-shadow: 0 0 0 0 rgba(16,185,129,0.5); } 50% { box-shadow: 0 0 0 6px rgba(16,185,129,0); } }
+
+    .slide-row { background: rgba(255, 255, 255, 0.85); border-radius: 13px; padding: 12px 14px; margin-bottom: 10px; display: flex; align-items: center; justify-content: space-between; font-size: 13.5px; font-weight: 500; }
+    .tag-green { font-size: 10.5px; font-weight: 700; padding: 3px 9px; border-radius: 999px; background: #d1fae5; color: #065f46; }
+    .tag-amber { font-size: 10.5px; font-weight: 700; padding: 3px 9px; border-radius: 999px; background: #fef3c7; color: #92400e; }
+    .quote-box { background: rgba(15, 92, 69, 0.08); border-left: 3px solid var(--emerald-primary); border-radius: 10px; padding: 11px 13px; font-family: "IBM Plex Mono", monospace; font-size: 12px; color: var(--emerald-deep); margin-bottom: 10px; }
+
+    .carousel-controls { position: relative; z-index: 2; margin-top: 22px; display: flex; flex-direction: column; align-items: center; gap: 10px; text-align: center; color: #ffffff; }
+    .carousel-dots { display: flex; gap: 8px; }
+    .c-dot { width: 24px; height: 5px; border-radius: 999px; border: none; background: rgba(255, 255, 255, 0.35); cursor: pointer; transition: all 0.3s ease; padding: 0; }
+    .c-dot.is-active { width: 42px; background: #ffffff; }
+    .carousel-caption { font-size: 13px; text-shadow: 0 1px 8px rgba(10, 46, 35, 0.35); }
+
+    @media (max-width: 860px) { .split-card { grid-template-columns: 1fr; } .split-form, .split-glass-side { padding: 30px 24px; } }
+  </style>
 </head>
-<body>
-<header class="masthead">
-  <div class="shell masthead__inner">
-    <div class="masthead__brand">
-      <a class="wordmark" href="/">medplain</a>
-      <span class="masthead__tag">Clinician sign in</span>
-    </div>
+<body class="login-shell">
+
+{% if error %}
+<div class="toast-alert" id="loginToast" role="alert">
+  <span class="toast-alert__icon">!</span>
+  <div class="toast-alert__body">{{ error }}</div>
+  <button class="toast-alert__close" type="button" onclick="dismissToast()">&times;</button>
+</div>
+{% endif %}
+
+<main class="split-stage">
+  <div class="split-card">
+    <section class="split-form">
+      <div>
+        <div class="form-brand">
+          <a href="/"><span class="form-brand__square"></span>medplain</a>
+          <span class="form-brand__tag">Review Access</span>
+        </div>
+        <div class="form-header">
+          <h1>Clinician sign in</h1>
+          <p>Sign in to verify flagged discharge lines and release approved patient plans.</p>
+        </div>
+        <form method="post" action="/clinician/login">
+          <input type="hidden" name="review_token" value="{{ review_token }}">
+          <div class="modern-field">
+            <label for="username">Clinician username</label>
+            <div class="input-wrap">
+              <input id="username" name="username" type="text" required autocomplete="username" placeholder="Enter your username">
+            </div>
+          </div>
+          <div class="modern-field">
+            <label for="password">Password</label>
+            <div class="input-wrap">
+              <input id="password" name="password" type="password" required autocomplete="current-password" placeholder="Enter your password">
+              <button class="toggle-pw" type="button" id="togglePwBtn" onclick="togglePassword()">Show</button>
+            </div>
+          </div>
+          <button class="btn-emerald" type="submit">Sign in &rarr;</button>
+        </form>
+      </div>
+      <div class="form-footer">
+        <span>Authorized clinical staff only</span>
+        <a href="/">&larr; Back to dashboard</a>
+      </div>
+    </section>
+
+    <section class="split-glass-side">
+      <div class="orb-1"></div>
+      <svg class="botanical-backdrop" viewBox="0 0 500 600" fill="none" xmlns="http://www.w3.org/2000/svg" aria-hidden="true">
+        <path d="M440 580C390 430 310 310 190 210" stroke="#064e3b" stroke-width="3" stroke-linecap="round"/>
+        <path d="M355 410C280 415 215 385 180 330C245 320 310 345 355 410Z" fill="#065f46"/>
+        <path d="M310 335C360 270 425 235 485 245C460 305 395 340 310 335Z" fill="#047857"/>
+        <path d="M265 280C195 275 135 235 110 175C175 170 235 205 265 280Z" fill="#064e3b"/>
+        <path d="M225 235C275 175 335 140 395 145C370 205 310 240 225 235Z" fill="#059669"/>
+        <path d="M190 210C135 175 95 120 90 60C150 75 190 130 190 210Z" fill="#065f46"/>
+        <circle cx="85" cy="490" r="95" fill="#10b981" fill-opacity="0.28"/>
+        <circle cx="420" cy="95" r="75" fill="#ffffff" fill-opacity="0.35"/>
+      </svg>
+
+      <div class="carousel-viewport">
+        <div class="frosted-slide is-active" data-caption="<strong>Step 1 &middot; Faithfulness Gate</strong><br>Automated dosage and safety line verification">
+          <div class="slide-top"><span class="pulse-pill"><span class="pulse-dot"></span>FAITHFULNESS GATE</span><span style="font-size:11px;font-weight:700;color:#0a3f2f;">01 / 03</span></div>
+          <div class="slide-row"><span>Dosage &amp; timing check</span><span class="tag-green">VERIFIED</span></div>
+          <div class="slide-row"><span>Allergy &amp; red-flag scan</span><span class="tag-green">PASSED</span></div>
+          <div class="slide-row" style="margin-bottom:0;"><span>Held plan release</span><span class="tag-amber">SIGN-OFF</span></div>
+        </div>
+
+        <div class="frosted-slide" data-caption="<strong>Step 2 &middot; Verbatim Tracing</strong><br>Every extracted instruction mapped to source lines">
+          <div class="slide-top"><span class="pulse-pill"><span class="pulse-dot"></span>VERBATIM TRACING</span><span style="font-size:11px;font-weight:700;color:#0a3f2f;">02 / 03</span></div>
+          <div class="quote-box">"Tab. Metformin 500mg BD after meals for 30 days"</div>
+          <div class="slide-row" style="margin-bottom:0;"><span>Source match confidence</span><span class="tag-green">100% EXACT</span></div>
+        </div>
+
+        <div class="frosted-slide" data-caption="<strong>Step 3 &middot; Bilingual Patient Handoff</strong><br>Synced English, Telugu, fridge sheet, and voice audio">
+          <div class="slide-top"><span class="pulse-pill"><span class="pulse-dot"></span>PATIENT HANDOFF</span><span style="font-size:11px;font-weight:700;color:#0a3f2f;">03 / 03</span></div>
+          <div class="slide-row"><span>English plain-language plan</span><span class="tag-green">READY</span></div>
+          <div class="slide-row"><span>Telugu translation</span><span class="tag-green">SYNCED</span></div>
+          <div class="slide-row" style="margin-bottom:0;"><span>Fridge sheet &amp; voice audio</span><span class="tag-green">UNLOCKED</span></div>
+        </div>
+      </div>
+
+      <div class="carousel-controls">
+        <div class="carousel-dots">
+          <button class="c-dot is-active" type="button" onclick="goSlide(0)" aria-label="Slide 1"></button>
+          <button class="c-dot" type="button" onclick="goSlide(1)" aria-label="Slide 2"></button>
+          <button class="c-dot" type="button" onclick="goSlide(2)" aria-label="Slide 3"></button>
+        </div>
+        <div class="carousel-caption" id="carouselCaption">
+          <strong>Step 1 &middot; Faithfulness Gate</strong><br>Automated dosage and safety line verification
+        </div>
+      </div>
+    </section>
   </div>
-</header>
-<main class="shell login-page">
-  {% if error %}<div class="error" role="alert">{{ error }}</div>{% endif %}
-  <section class="login-card">
-    <p class="label">Review access</p>
-    <h1>Clinician login</h1>
-    <p>Sign in to record a named review and release a flagged plan.</p>
-    <form method="post" action="/clinician/login">
-      <input type="hidden" name="review_token" value="{{ review_token }}">
-      <div class="field">
-        <label for="username">Clinician username</label>
-        <input id="username" name="username" type="text" required autocomplete="username">
-      </div>
-      <div class="field">
-        <label for="password">Password</label>
-        <input id="password" name="password" type="password" required autocomplete="current-password">
-      </div>
-      <button class="btn" type="submit">Sign in</button>
-    </form>
-    <p class="gate__note"><a href="/">Return to the dashboard</a></p>
-  </section>
 </main>
+
+<script>
+  function dismissToast() {
+    const t = document.getElementById('loginToast');
+    if (t) { t.classList.add('is-hiding'); setTimeout(() => t.remove(), 400); }
+  }
+  if (document.getElementById('loginToast')) setTimeout(dismissToast, 5000);
+
+  function togglePassword() {
+    const p = document.getElementById('password'), b = document.getElementById('togglePwBtn');
+    p.type = p.type === 'password' ? 'text' : 'password';
+    b.textContent = p.type === 'password' ? 'Show' : 'Hide';
+  }
+
+  let currentSlide = 0;
+  const slides = document.querySelectorAll('.frosted-slide');
+  const dots = document.querySelectorAll('.c-dot');
+  const captionEl = document.getElementById('carouselCaption');
+
+  function goSlide(idx) {
+    currentSlide = idx;
+    slides.forEach((s, i) => s.classList.toggle('is-active', i === idx));
+    dots.forEach((d, i) => d.classList.toggle('is-active', i === idx));
+    captionEl.innerHTML = slides[idx].getAttribute('data-caption');
+  }
+  setInterval(() => goSlide((currentSlide + 1) % slides.length), 4000);
+</script>
 </body>
 </html>

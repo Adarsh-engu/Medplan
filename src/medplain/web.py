@@ -590,9 +590,12 @@ def _page(request: Request, context: dict[str, object], status_code: int = 200) 
 
 @app.get("/", response_class=HTMLResponse)
 def index(request: Request) -> Response:
-    redirect = _dashboard_login_redirect(request)
-    if redirect is not None:
-        return redirect
+    if _clinician_name(request) is None:
+        return templates.TemplateResponse(
+            request=request,
+            name="landing.html",
+            context={},
+        )
     return _page(request, _context())
 
 
@@ -835,8 +838,8 @@ async def submit_review(request: Request) -> HTMLResponse:
             status_code=400,
         )
     reviewer = form.get("reviewer")
-    note = form.get("note")
-    if not isinstance(reviewer, str) or not isinstance(note, str):
+    raw_note = form.get("review_note") if "review_note" in form else form.get("note")
+    if not isinstance(reviewer, str) or not isinstance(raw_note, str):
         return _page(
             request,
             _context(
@@ -846,6 +849,7 @@ async def submit_review(request: Request) -> HTMLResponse:
             ),
             status_code=400,
         )
+    note = raw_note
     try:
         record = review.append_review_record(
             pending.result.summary_id,

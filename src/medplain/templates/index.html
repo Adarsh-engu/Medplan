@@ -1,48 +1,323 @@
 <!doctype html>
 <html lang="en">
 <head>
-<meta charset="utf-8">
-<meta name="viewport" content="width=device-width, initial-scale=1">
-<meta name="color-scheme" content="light">
-<meta name="theme-color" content="#faf8f3">
-<meta name="csrf-token" content="{{ csrf_token }}">
-<title>{% if result %}{{ result.verdict|capitalize }} · {{ result.summary_id }}{% else %}New care plan run{% endif %} · medplain</title>
-<link rel="stylesheet" href="/static/medplain.css">
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="color-scheme" content="light">
+  <meta name="theme-color" content="#0f5c45">
+  <meta name="csrf-token" content="{{ csrf_token }}">
+  <title>{% if result %}{{ result.verdict|capitalize }} · {{ result.summary_id }}{% else %}New care plan run{% endif %} · medplain</title>
+  <link rel="stylesheet" href="/static/medplain.css">
+  <style>
+    :root {
+      --emerald-deep: #0b4634;
+      --emerald-primary: #0f5c45;
+      --ink-dark: #14221d;
+      --ink-muted: #52635d;
+    }
+
+    /* Auto-dismissing Floating Toast */
+    .toast-alert {
+      position: fixed; top: 20px; right: 20px; z-index: 1000; max-width: 400px;
+      background: rgba(255, 255, 255, 0.96); backdrop-filter: blur(12px);
+      border-left: 4px solid #dc2626; border-radius: 14px; padding: 14px 16px;
+      box-shadow: 0 12px 30px rgba(15, 23, 42, 0.14); display: flex; gap: 12px;
+      transition: opacity 0.4s ease, transform 0.4s ease;
+    }
+    .toast-alert.is-hiding { opacity: 0; transform: translateY(-10px); pointer-events: none; }
+    .toast-alert__icon { color: #dc2626; font-weight: 700; font-size: 16px; }
+    .toast-alert__body { flex: 1; font-size: 13.5px; line-height: 1.45; color: #7f1d1d; font-weight: 500; }
+    .toast-alert__close { background: none; border: none; color: #9ca3af; cursor: pointer; font-size: 18px; padding: 0; }
+
+    /* Spacious Emerald Glass Intake Card */
+    .intake-stage {
+      background: #ffffff;
+      border-radius: 26px;
+      box-shadow: 0 24px 60px rgba(15, 92, 69, 0.08), 0 1px 3px rgba(0, 0, 0, 0.04);
+      border: 1px solid rgba(15, 92, 69, 0.09);
+      display: grid;
+      grid-template-columns: 0.92fr 1.08fr;
+      overflow: hidden;
+      margin: 20px 0 32px;
+    }
+
+    .intake-editorial {
+      position: relative;
+      background:
+              radial-gradient(circle at 15% 15%, #d1fae5 0%, transparent 50%),
+              radial-gradient(circle at 85% 85%, #0f5c45 0%, transparent 65%),
+              linear-gradient(155deg, #eaf6f1 0%, #a6d7c3 50%, #1b684f 100%);
+      padding: 40px 36px;
+      display: flex;
+      flex-direction: column;
+      justify-content: space-between;
+      overflow: hidden;
+    }
+
+    .intake-editorial__svg {
+      position: absolute; inset: 0; width: 100%; height: 100%;
+      pointer-events: none; z-index: 1; opacity: 0.38;
+    }
+
+    .intake-editorial__top { position: relative; z-index: 2; }
+    .pill-tag {
+      display: inline-flex; align-items: center; gap: 7px;
+      background: rgba(255, 255, 255, 0.88); backdrop-filter: blur(8px);
+      padding: 6px 13px; border-radius: 999px; font-size: 11px;
+      font-weight: 700; letter-spacing: 0.06em; text-transform: uppercase;
+      color: var(--emerald-primary); margin-bottom: 18px;
+    }
+    .pill-tag__dot { width: 7px; height: 7px; border-radius: 50%; background: #10b981; }
+
+    .intake-editorial h1 {
+      font-family: "Source Serif 4", Georgia, serif;
+      font-size: 34px; line-height: 1.15; font-weight: 600;
+      color: #0b3628; margin: 0 0 12px;
+    }
+    .intake-editorial .lede {
+      font-size: 14.5px; line-height: 1.6; color: #164737; margin: 0;
+    }
+
+    .glass-rules {
+      position: relative; z-index: 2; margin-top: 26px;
+      background: rgba(255, 255, 255, 0.66);
+      backdrop-filter: blur(18px); -webkit-backdrop-filter: blur(18px);
+      border: 1.5px solid rgba(255, 255, 255, 0.88);
+      border-radius: 20px; padding: 20px;
+      box-shadow: 0 16px 36px rgba(10, 63, 47, 0.12);
+      list-style: none; display: flex; flex-direction: column; gap: 12px;
+    }
+    .glass-rules li {
+      display: flex; align-items: flex-start; gap: 11px;
+      font-size: 13px; line-height: 1.45; color: var(--ink-dark); font-weight: 500;
+    }
+    .glass-rules .n {
+      font-family: "IBM Plex Mono", monospace; font-size: 11px; font-weight: 700;
+      background: var(--emerald-primary); color: #ffffff;
+      padding: 2px 7px; border-radius: 6px; flex-shrink: 0; margin-top: 1px;
+    }
+
+    /* Right Interactive Form Workspace */
+    .intake-workspace {
+      padding: 38px 40px;
+      background: #ffffff;
+      display: flex;
+      flex-direction: column;
+      justify-content: space-between;
+    }
+
+    .workspace-bar {
+      display: flex; align-items: center; justify-content: space-between;
+      gap: 10px; margin-bottom: 10px; flex-wrap: wrap;
+    }
+    .workspace-bar label {
+      font-size: 12px; font-weight: 700; text-transform: uppercase;
+      letter-spacing: 0.06em; color: var(--ink-muted);
+    }
+    .workspace-tools { display: flex; align-items: center; gap: 8px; }
+    .word-badge {
+      font-family: "IBM Plex Mono", monospace; font-size: 11.5px; font-weight: 600;
+      background: #f2f5f3; color: var(--ink-muted); padding: 4px 10px; border-radius: 999px;
+    }
+    .btn-sample {
+      background: #ecf6f2; border: 1px solid #cbe5da; color: var(--emerald-primary);
+      font-size: 12px; font-weight: 600; padding: 5px 12px; border-radius: 999px;
+      cursor: pointer; transition: all 0.2s ease;
+    }
+    .btn-sample:hover { background: var(--emerald-primary); color: #ffffff; }
+
+    .summary-box {
+      width: 100%; min-height: 210px; padding: 16px;
+      border-radius: 16px; border: 1.5px solid #dce3e0; background: #fafcfb;
+      font-family: "IBM Plex Sans", sans-serif; font-size: 14.5px; line-height: 1.6;
+      color: var(--ink-dark); resize: vertical; box-sizing: border-box;
+      transition: border-color 0.2s ease, box-shadow 0.2s ease;
+    }
+    .summary-box:focus {
+      outline: none; border-color: var(--emerald-primary); background: #ffffff;
+      box-shadow: 0 0 0 4px rgba(15, 92, 69, 0.10);
+    }
+
+    .upload-grid {
+      display: grid; grid-template-columns: 1fr 1fr; gap: 14px; margin-top: 16px;
+    }
+    .drop-zone {
+      position: relative; border: 1.5px dashed #bfd1ca; border-radius: 14px;
+      background: #f8fbf9; padding: 12px 14px; display: flex; flex-direction: column;
+      justify-content: center; cursor: pointer; transition: all 0.2s ease;
+    }
+    .drop-zone:hover, .drop-zone.is-dragover {
+      border-color: var(--emerald-primary); background: #eef7f3;
+    }
+    .drop-zone input[type="file"] {
+      position: absolute; inset: 0; opacity: 0; cursor: pointer; width: 100%; height: 100%;
+    }
+    .drop-zone__title { font-size: 12.5px; font-weight: 600; color: var(--emerald-primary); }
+    .drop-zone__sub { font-size: 11.5px; color: var(--ink-muted); margin-top: 2px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+
+    .translate-card {
+      border: 1.5px solid #e3ebe7; border-radius: 14px; background: #fafcfb;
+      padding: 12px 14px; display: flex; align-items: center; gap: 10px; cursor: pointer;
+    }
+    .translate-card input { width: 17px; height: 17px; accent-color: var(--emerald-primary); cursor: pointer; }
+    .translate-card span { font-size: 12.5px; line-height: 1.35; color: var(--ink-dark); font-weight: 500; }
+
+    .submit-bar {
+      margin-top: 20px; display: flex; align-items: center; justify-content: space-between; gap: 16px;
+    }
+    .btn-generate {
+      height: 48px; padding: 0 28px; border: none; border-radius: 999px;
+      background: var(--emerald-primary); color: #ffffff; font-size: 15px;
+      font-weight: 600; cursor: pointer; box-shadow: 0 8px 20px rgba(15, 92, 69, 0.22);
+      white-space: nowrap; transition: background 0.2s ease;
+    }
+    .btn-generate:hover { background: var(--emerald-deep); }
+    .btn-generate:disabled { opacity: 0.6; cursor: not-allowed; }
+
+    /* Frosted Glass Pipeline Processor (#run-sheet) */
+    .run.glass-processor {
+      position: relative;
+      display: block !important;
+      width: 100%;
+      border-radius: 26px;
+      background:
+              radial-gradient(circle at 18% 20%, #d1fae5 0%, transparent 50%),
+              radial-gradient(circle at 82% 80%, #0f5c45 0%, transparent 65%),
+              linear-gradient(145deg, #e7f5ef 0%, #9fd4be 52%, #18644c 100%);
+      padding: 40px;
+      box-shadow: 0 24px 60px rgba(15, 92, 69, 0.14);
+      border: 1px solid rgba(255, 255, 255, 0.75);
+      margin: 24px 0 40px;
+      overflow: hidden;
+    }
+    .run.glass-processor[hidden] { display: none !important; }
+
+    .processor-grid {
+      position: relative; z-index: 2;
+      display: grid;
+      grid-template-columns: 0.85fr 1.15fr;
+      gap: 28px;
+      align-items: stretch;
+      width: 100%;
+    }
+    .processor-status-card {
+      background: rgba(255, 255, 255, 0.45);
+      backdrop-filter: blur(18px);
+      -webkit-backdrop-filter: blur(18px);
+      border: 1.5px solid rgba(255, 255, 255, 0.72);
+      border-radius: 22px;
+      padding: 28px;
+      display: flex;
+      flex-direction: column;
+      justify-content: center;
+    }
+    .processor-stages-card {
+      background: rgba(255, 255, 255, 0.35);
+      backdrop-filter: blur(20px);
+      -webkit-backdrop-filter: blur(20px);
+      border: 1.5px solid rgba(255, 255, 255, 0.72);
+      border-radius: 22px;
+      padding: 26px;
+      box-shadow: 0 18px 40px rgba(10, 63, 47, 0.10);
+      display: flex;
+      flex-direction: column;
+      justify-content: center;
+    }
+    .processor-stages-card .run__stages {
+      list-style: none;
+      margin: 0;
+      padding: 0;
+      border-top: none;
+      display: flex;
+      flex-direction: column;
+      gap: 12px;
+      width: 100%;
+    }
+    .processor-stages-card .stage {
+      display: flex !important;
+      align-items: center;
+      gap: 12px;
+      width: 100%;
+      border-radius: 14px;
+      padding: 14px 18px;
+      margin: 0;
+      font-size: 14.5px;
+      font-weight: 500;
+      color: var(--ink-dark);
+      background: rgba(255, 255, 255, 0.55);
+      backdrop-filter: blur(12px);
+      border: 1px solid rgba(255, 255, 255, 0.75);
+      transition: all 0.25s ease;
+    }
+    .processor-stages-card .stage strong {
+      font-family: "IBM Plex Mono", monospace;
+      font-size: 12px;
+      background: rgba(15, 92, 69, 0.12);
+      color: var(--emerald-primary);
+      padding: 3px 8px;
+      border-radius: 6px;
+      flex-shrink: 0;
+    }
+    .processor-stages-card .stage[data-state="active"] {
+      background: rgba(255, 255, 255, 0.92);
+      border-color: #10b981;
+      box-shadow: 0 8px 22px rgba(16, 185, 129, 0.18);
+      font-weight: 600;
+    }
+    .processor-stages-card .stage[data-state="done"] {
+      background: rgba(255, 255, 255, 0.72);
+      border-color: rgba(255, 255, 255, 0.9);
+      color: var(--emerald-primary);
+    }
+
+
+    @media (max-width: 900px) {
+      .intake-stage, .processor-grid, .upload-grid { grid-template-columns: 1fr; }
+      .intake-editorial, .intake-workspace { padding: 28px 22px; }
+    }
+  </style>
 </head>
 <body>
 <a class="skip" href="#main">Skip to the plan</a>
 
-<header class="masthead">
-  <div class="shell masthead__inner">
-    <div class="masthead__brand">
-      <a class="wordmark" href="/">medplain</a>
-      <span class="masthead__tag">Discharge plan verification</span>
-    </div>
-    <div class="masthead__meta">
-      {% if result and result.summary_id %}<span class="summary">SUMMARY {{ result.summary_id }}</span><span class="sep" aria-hidden="true"></span>{% endif %}
-      {% if result %}<a href="/">New summary</a>{% else %}<span>Synthetic data only</span>{% endif %}
-      {% if clinician_name %}<span>Clinician {{ clinician_name }}</span>{% else %}<a href="/clinician/login{% if result and result.review_required %}?review_token={{ result.review_token }}{% endif %}">Clinician login</a>{% endif %}
-    </div>
-  </div>
-</header>
+<div class="masthead__meta">
+  {% if result and result.summary_id %}<span class="summary">SUMMARY {{ result.summary_id }}</span><span class="sep" aria-hidden="true"></span>{% endif %}
+
+  {% if clinician_name %}
+  <span>Clinician {{ clinician_name }}</span>
+  <span class="sep" aria-hidden="true"></span>
+  <form method="post" action="/clinician/logout" style="display:inline; margin:0;">
+    <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+    <button type="submit" style="background:none; border:none; padding:0; font:inherit; color:#0f5c45; font-weight:600; cursor:pointer; text-decoration:underline;">
+      Log out
+    </button>
+  </form>
+  {% else %}
+  <a href="/clinician/login{% if result and result.review_required %}?review_token={{ result.review_token }}{% endif %}">Clinician login</a>
+  {% endif %}
+</div>
+
 
 <main id="main" class="shell">
 
-{% if error %}
-<div class="error" role="alert">{{ error }}</div>
-{% endif %}
+  {% if error %}
+  <div class="toast-alert" id="dashToast" role="alert">
+    <span class="toast-alert__icon">!</span>
+    <div class="toast-alert__body">{{ error }}</div>
+    <button class="toast-alert__close" type="button" onclick="dismissDashToast()" aria-label="Close alert">&times;</button>
+  </div>
+  {% endif %}
 
-{% if result %}
+  {% if result %}
 
-  {# ---- verdict band: the two states must differ without colour ---- #}
   {% if result.reviewer and not result.review_required %}
-    {% set state = 'released' %}
+  {% set state = 'released' %}
   {% elif result.verdict == 'VERIFIED' %}
-    {% set state = 'pass' %}
+  {% set state = 'pass' %}
   {% elif result.verdict == 'FLAGGED' %}
-    {% set state = 'hold' %}
+  {% set state = 'hold' %}
   {% else %}
-    {% set state = 'wait' %}
+  {% set state = 'wait' %}
   {% endif %}
 
   <section class="verdict verdict--{{ state }}" aria-labelledby="verdict-label">
@@ -85,15 +360,7 @@
             <h2 id="assignment-title">Assign patient</h2>
             <div class="field">
               <label for="patient-name">Patient name</label>
-              <input
-                id="patient-name"
-                name="patient_name"
-                type="text"
-                required
-                maxlength="200"
-                autocomplete="name"
-                value="{{ result.patient_name }}"
-              >
+              <input id="patient-name" name="patient_name" type="text" required maxlength="200" autocomplete="name" value="{{ result.patient_name }}">
             </div>
             <div class="assignment-dialog__actions">
               <button class="btn btn--quiet" id="close-assignment" type="button">Cancel</button>
@@ -109,7 +376,6 @@
           </div>
         </section>
         {% endif %}
-
         {% if result.panels %}<div><dt>Languages</dt><dd>{{ result.panels|length }}</dd></div>{% endif %}
         {% if result.backend %}<div><dt>Model</dt><dd>{{ result.backend }}</dd></div>{% endif %}
         {% if result.summary_id %}<div><dt>Summary</dt><dd>{{ result.summary_id }}</dd></div>{% endif %}
@@ -126,7 +392,6 @@
     </div>
   </section>
 
-  {# ---- the gate opening: only on the page reached by recording a review ---- #}
   {% if result.reviewer %}
   <section class="review-record gate-open" aria-label="Review record">
     <svg width="18" height="18" viewBox="0 0 24 24" aria-hidden="true" style="margin-top:2px"><rect x="1" y="1" width="22" height="22" fill="none" stroke="currentColor" stroke-width="1.6"/><path d="M6 12.2l3.9 3.9L18 7.6" fill="none" stroke="currentColor" stroke-width="2.2"/></svg>
@@ -205,133 +470,312 @@
           </div>
           <div class="field">
             <label for="review-note">Review note</label>
-            <textarea id="review-note" name="note" required maxlength="2000" placeholder="What did you check or correct against the source?"></textarea>
+            <input id="review-note" name="review_note" type="text" maxlength="500" placeholder="Optional: what you verified or corrected">
           </div>
         </div>
         <div class="gate__actions">
-          <button class="btn" type="submit">Record review and enable download</button>
-          <span class="locked">
-            <svg width="12" height="12" viewBox="0 0 24 24" aria-hidden="true"><path d="M7 10V7.5a5 5 0 0 1 10 0V10" fill="none" stroke="currentColor" stroke-width="2"/><rect x="4" y="10" width="16" height="11" fill="none" stroke="currentColor" stroke-width="2"/></svg>
-            Download disabled until reviewed
-          </span>
+          <button class="btn" type="submit">Record review and release plan</button>
         </div>
-        <p class="gate__note">The name and note are written to the review log with a timestamp. The PDF carries the same attribution.</p>
       </form>
       {% else %}
-      <p class="gate__note">A clinician must sign in before recording this review. <a href="/clinician/login?review_token={{ result.review_token }}">Clinician login</a></p>
-      <span class="locked">Download disabled until reviewed</span>
+      <p class="gate__login">
+        <a class="btn" href="/clinician/login?review_token={{ result.review_token }}">Sign in as a clinician to record review</a>
+      </p>
       {% endif %}
     </div>
   </section>
   {% endif %}
 
-  {% if result.fridge_sheet_data_uri %}
-  <section class="export{{ ' gate-unlock' if result.reviewer else '' }}">
-    <div>
-      <p class="what">One-page fridge sheet</p>
-      <p class="who">{{ 'Cleared by ' ~ result.reviewer if result.reviewer else 'Cleared by the faithfulness check' }} · PDF, one page</p>
-    </div>
-    <a class="btn" href="{{ result.fridge_sheet_data_uri }}" download="medplain-fridge-sheet.pdf">
-      <svg width="14" height="14" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3v12m0 0l-4.5-4.5M12 15l4.5-4.5M4 19h16" fill="none" stroke="currentColor" stroke-width="2"/></svg>
-      Download the one-page fridge sheet (PDF)
-    </a>
-  </section>
-  {% endif %}
+  {% else %}
 
-  {% if result.plan_json %}
-  <details>
-    <summary>Structured care plan<span class="count">JSON</span></summary>
-    <div class="disclosure-body"><pre>{{ result.plan_json }}</pre></div>
-  </details>
-  {% endif %}
+  <!-- Intake Stage (shown when no result exists yet) -->
+  <section class="intake-stage" aria-labelledby="intake-heading">
+    <div class="intake-editorial">
+      <svg class="intake-editorial__svg" viewBox="0 0 400 500" preserveAspectRatio="xMidYMid slice" aria-hidden="true">
+        <circle cx="340" cy="80" r="140" fill="none" stroke="#ffffff" stroke-width="1.5"/>
+        <circle cx="340" cy="80" r="95" fill="none" stroke="#ffffff" stroke-width="1"/>
+        <circle cx="60" cy="420" r="160" fill="none" stroke="#0b4634" stroke-width="1.2"/>
+        <path d="M-20 260 Q 180 180 420 280" fill="none" stroke="#ffffff" stroke-width="1.2"/>
+      </svg>
 
-  {% if result.raw_model_output %}
-  <details>
-    <summary>Raw model output, shown instead of a plan<span class="count">UNVALIDATED</span></summary>
-    <div class="disclosure-body"><pre>{{ result.raw_model_output }}</pre></div>
-  </details>
-  {% endif %}
+      <div class="intake-editorial__top">
+        <span class="pill-tag"><span class="pill-tag__dot" aria-hidden="true"></span>Verified intake</span>
+        <h1 id="intake-heading">Turn discharge notes into a plain-language care plan.</h1>
+        <p class="lede">Paste or upload a synthetic discharge summary. Every instruction is extracted, checked against the source text, and held for clinician review if anything is unresolved.</p>
+      </div>
 
-  <details>
-    <summary>Source discharge summary<span class="count">{{ source_text.split()|length }} WORDS</span></summary>
-    <div class="disclosure-body"><pre>{{ source_text }}</pre></div>
-  </details>
-
-{% else %}
-
-  <div class="intake">
-    <div class="intake__lead">
-      <p class="label">New run</p>
-      <h1>Discharge summary in. Checked plan out.</h1>
-      <p class="lede">Paste the discharge summary. The page returns the English and Telugu plan side by side, with every number and safety line traced back to the source.</p>
-      <ul class="intake__rules">
-        <li><span class="n">01</span><span>A plan that cannot be proved against the summary is held, not printed.</span></li>
-        <li><span class="n">02</span><span>A held plan needs a named clinician's review before the PDF unlocks.</span></li>
-        <li><span class="n">03</span><span>Medicines are parsed by rule; the model only writes the prose and the Telugu.</span></li>
+      <ul class="glass-rules">
+        <li><span class="n">01</span><span><strong>Source-grounded only.</strong> Claims not backed by the discharge summary are flagged automatically.</span></li>
+        <li><span class="n">02</span><span><strong>Human gate on flags.</strong> Unresolved items stay held until a named clinician signs off.</span></li>
+        <li><span class="n">03</span><span><strong>Synthetic data only.</strong> Do not paste real patient identifiers or PHI.</span></li>
       </ul>
     </div>
 
-    <form class="form" id="run-form" method="post" action="/run" enctype="multipart/form-data">
-      <div class="field">
-        <div class="field__head">
-          <label for="summary">Discharge summary</label>
-          <span class="help">Plain text, up to 200 KB</span>
+    <form class="intake-workspace" id="intake-form" method="post" action="/run" enctype="multipart/form-data">
+      <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+
+      <div>
+        <div class="workspace-bar">
+          <label for="summary-text">Discharge summary</label>
+          <div class="workspace-tools">
+            <span class="word-badge" id="word-count">0 words</span>
+            <button class="btn-sample" type="button" id="load-sample">Load sample</button>
+          </div>
         </div>
-        <textarea id="summary" name="summary" spellcheck="false" placeholder="Paste the discharge summary text here.">{{ source_text }}</textarea>
-      </div>
-      <div class="field-row">
-        <div class="field">
-          <label for="upload">Or upload a .txt file</label>
-          <input id="upload" type="file" name="upload" accept=".txt,text/plain">
-        </div>
-        <div class="field">
-          <span class="label" aria-hidden="true">Options</span>
-          <label class="check" for="translate">
-            <input id="translate" type="checkbox" name="translate" value="1" {% if translate %}checked{% endif %}>
-            <span>Translate free text to Telugu. Slower, more model calls, and the patient's read.</span>
+
+        <textarea
+                class="summary-box"
+                id="summary-text"
+                name="summary"
+                placeholder="Paste the synthetic discharge summary here (medications, follow-up dates, warning signs, activity limits)..."
+                required
+        >{{ summary_text|default('') }}</textarea>
+
+        <div class="upload-grid">
+          <div class="drop-zone" id="drop-zone">
+            <input type="file" id="summary-file" name="upload" accept=".txt,text/plain">
+            <span class="drop-zone__title">Upload file (optional)</span>
+            <span class="drop-zone__sub" id="drop-zone-sub">.txt plain text</span>
+          </div>
+
+          <label class="translate-card" for="include-telugu">
+            <input type="checkbox" id="include-telugu" name="translate" value="1">
+            <span>Include Telugu (TE) plain-language translation</span>
           </label>
         </div>
-      </div>
-      <div class="actions">
-        <button class="btn" id="go" type="submit">Generate plan</button>
-        <p class="help">A cold run takes 20 seconds to over a minute. The page shows each stage while it works.</p>
+
+        <div class="submit-bar">
+        <span style="font-size:12.5px; color:var(--ink-muted);">All runs are checked before release.</span>
+        <button class="btn-generate" id="generate-btn" type="submit">Generate &amp; verify plan</button>
       </div>
     </form>
-  </div>
+  </section>
 
-  {# ---- the run sheet: on stage for a cold run ---- #}
-  <section class="run" id="run-sheet" hidden aria-labelledby="run-title">
-    <div class="run__clock-wrap">
-      <p class="label" id="run-title">Run in progress</p>
-      <p class="help" id="run-source">Pasted summary</p>
-      <p class="run__clock"><span id="elapsed">0:00</span><small>Elapsed</small></p>
-      <div class="run__meter" aria-hidden="true"><span id="meter"></span></div>
-      <p class="help" id="run-status" aria-live="polite">Starting.</p>
-    </div>
-    <div>
-      <ol class="run__stages" id="stages">
-        <li class="stage" data-state="pending"><span class="stage__n">01</span><span class="stage__name">Reading the summary</span><span class="stage__state">Waiting</span></li>
-        <li class="stage" data-state="pending"><span class="stage__n">02</span><span class="stage__name">Extracting medicines</span><span class="stage__state">Waiting</span></li>
-        <li class="stage" data-state="pending"><span class="stage__n">03</span><span class="stage__name">Writing the plan</span><span class="stage__state">Waiting</span></li>
-        <li class="stage" data-state="pending" data-optional="translate"><span class="stage__n">04</span><span class="stage__name">Translating to Telugu</span><span class="stage__state">Waiting</span></li>
-        <li class="stage" data-state="pending"><span class="stage__n">05</span><span class="stage__name">Checking against the source</span><span class="stage__state">Waiting</span></li>
-      </ol>
-      <div class="run__notes">
-        <p><strong>The server returns the whole plan at the end.</strong> These stages advance on a timer; they are the pipeline's steps, not a live feed.</p>
-        <p>Keep this tab open. Submit stays disabled so the same summary cannot run twice.</p>
+  <!-- Frosted Glass Pipeline Processor -->
+  <section class="run glass-processor" id="run-sheet" hidden aria-live="polite" aria-labelledby="run-title">
+    <div class="processor-grid">
+      <div class="processor-status-card">
+        <span class="pill-tag"><span class="pill-tag__dot" aria-hidden="true"></span>Running pipeline</span>
+        <div id="live-timer" style="font-family:'IBM Plex Mono',monospace; font-size:34px; font-weight:600; color:#0b3628; margin:6px 0;">0:00</div>
+        <h2 id="run-title" style="font-family:'Source Serif 4',Georgia,serif; font-size:22px; margin:0 0 8px; color:#0b3628;">Verifying discharge plan&hellip;</h2>
+        <div style="width:100%; height:6px; background:rgba(15,92,69,0.15); border-radius:999px; overflow:hidden; margin:12px 0;">
+          <div id="live-bar" style="width:12%; height:100%; background:#0f5c45; border-radius:999px; transition:width 0.8s ease;"></div>
+        </div>
+        <p id="live-substatus" style="font-size:13.5px; line-height:1.5; color:#164737; margin:0;">Reading discharge text and isolating medication lines. Cold runs take 15–45 seconds—keep this tab open.</p>
+      </div>
+
+      <div class="processor-stages-card">
+        <ol class="run__stages">
+          <li class="stage" data-state="active"><strong>01</strong> · Parsing discharge summary segments</li>
+          <li class="stage" data-state="pending"><strong>02</strong> · Drafting plain-language care plan</li>
+          <li class="stage" data-state="pending"><strong>03</strong> · Cross-checking claims against source</li>
+          <li class="stage" data-state="pending"><strong>04</strong> · Applying verification gate</li>
+        </ol>
       </div>
     </div>
   </section>
 
-{% endif %}
+  {% endif %}
+  <section id="recent-runs-section" hidden style="margin:28px 0 44px; background:#ffffff; border-radius:22px; padding:26px 30px; border:1px solid rgba(15,92,69,0.10); box-shadow:0 16px 40px rgba(15,92,69,0.06);">
+    <div style="display:flex; align-items:center; justify-content:space-between; margin-bottom:16px;">
+      <div>
+        <span style="font-size:11px; font-weight:700; letter-spacing:0.08em; text-transform:uppercase; color:#0f5c45;">Session History</span>
+        <h2 style="font-family:'Source Serif 4',Georgia,serif; font-size:22px; margin:4px 0 0; color:#14221d;">Recent verification reports</h2>
+      </div>
+      <button type="button" onclick="clearRecentRuns()" style="background:none; border:1px solid #dce3e0; border-radius:999px; padding:6px 14px; font-size:12px; color:#52635d; cursor:pointer;">Clear history</button>
+    </div>
+    <div id="recent-runs-list" style="display:grid; gap:10px;"></div>
+  </section>
 
-<footer class="colophon">
-  <span>medplain · the faithfulness check reports, it never fixes</span>
-  <span>Synthetic demonstration data only</span>
-</footer>
+  <dialog id="saved-report-dialog" style="width:min(1080px, calc(100% - 32px)); max-height:88vh; border:1px solid #cbd5e1; border-radius:22px; padding:0; background:#faf8f3; box-shadow:0 25px 60px rgba(0,0,0,0.25);">
+    <div style="position:sticky; top:0; z-index:10; display:flex; align-items:center; justify-content:space-between; padding:16px 24px; background:#ffffff; border-bottom:1px solid #e2e8f0;">
+      <strong id="saved-report-title" style="font-family:'IBM Plex Mono',monospace; font-size:13px; color:#0f5c45;">Saved Report</strong>
+      <button type="button" onclick="document.getElementById('saved-report-dialog').close()" style="background:#0f5c45; color:#ffffff; border:none; border-radius:999px; padding:7px 16px; font-size:12.5px; font-weight:600; cursor:pointer;">Close</button>
+    </div>
+    <div id="saved-report-body" style="padding:24px;"></div>
+  </dialog>
 
 </main>
 
-<script src="/static/medplain.js" defer></script>
+<script>
+  function dismissDashToast() {
+    const toast = document.getElementById('dashToast');
+    if (!toast) return;
+    toast.classList.add('is-hiding');
+    setTimeout(() => toast.remove(), 400);
+  }
+  const initToast = document.getElementById('dashToast');
+  if (initToast) setTimeout(dismissDashToast, 6500);
+
+  // Assignment modal handlers
+  const openAssign = document.getElementById('open-assignment');
+  const closeAssign = document.getElementById('close-assignment');
+  const assignDialog = document.getElementById('assignment-dialog');
+  if (openAssign && assignDialog) {
+    openAssign.addEventListener('click', () => assignDialog.showModal());
+  }
+  if (closeAssign && assignDialog) {
+    closeAssign.addEventListener('click', () => assignDialog.close());
+  }
+
+  // Intake form helpers
+  const summaryText = document.getElementById('summary-text');
+  const wordCount = document.getElementById('word-count');
+  const loadSample = document.getElementById('load-sample');
+  const dropZone = document.getElementById('drop-zone');
+  const summaryFile = document.getElementById('summary-file');
+  const dropSub = document.getElementById('drop-zone-sub');
+  const intakeForm = document.getElementById('intake-form');
+  const runSheet = document.getElementById('run-sheet');
+  const generateBtn = document.getElementById('generate-btn');
+
+  function updateWords() {
+    if (!summaryText || !wordCount) return;
+    const text = summaryText.value.trim();
+    const count = text ? text.split(/\s+/).length : 0;
+    wordCount.textContent = count + (count === 1 ? ' word' : ' words');
+  }
+  if (summaryText) {
+    summaryText.addEventListener('input', updateWords);
+    updateWords();
+  }
+
+  if (loadSample && summaryText) {
+    loadSample.addEventListener('click', () => {
+      summaryText.value = [
+        'DISCHARGE SUMMARY (SYNTHETIC)',
+        'Diagnosis: Uncomplicated community-acquired pneumonia.',
+        'Medications: Amoxicillin 500 mg by mouth three times daily for 5 days. Finish the full course even if you feel better.',
+        'Home care: Drink plenty of fluids and rest. Avoid smoking and secondhand smoke.',
+        'Follow-up: See your primary care doctor in 7 days for a repeat check.',
+        'Warning signs: Return to the emergency department immediately for trouble breathing, chest pain, confusion, or fever over 38.9 C (102 F).'
+      ].join('\n');
+      updateWords();
+      summaryText.focus();
+    });
+  }
+
+  if (dropZone && summaryFile && dropSub) {
+    ['dragenter', 'dragover'].forEach(evt => {
+      dropZone.addEventListener(evt, () => dropZone.classList.add('is-dragover'));
+    });
+    ['dragleave', 'drop'].forEach(evt => {
+      dropZone.addEventListener(evt, () => dropZone.classList.remove('is-dragover'));
+    });
+    summaryFile.addEventListener('change', () => {
+      if (summaryFile.files && summaryFile.files.length > 0) {
+        dropSub.textContent = summaryFile.files[0].name;
+        if (summaryText) summaryText.required = false;
+      } else {
+        dropSub.textContent = '.txt, .pdf, or .docx';
+        if (summaryText) summaryText.required = true;
+      }
+    });
+  }
+
+  if (intakeForm && runSheet) {
+    intakeForm.addEventListener('submit', () => {
+      if (generateBtn) {
+        generateBtn.disabled = true;
+        generateBtn.textContent = 'Running...';
+      }
+      runSheet.hidden = false;
+      runSheet.scrollIntoView({ behavior: 'smooth', block: 'center' });
+
+      const stages = runSheet.querySelectorAll('.stage');
+      let idx = 0;
+      const timer = setInterval(() => {
+        if (idx < stages.length - 1) {
+          stages[idx].setAttribute('data-state', 'done');
+          idx++;
+          stages[idx].setAttribute('data-state', 'active');
+        } else {
+          clearInterval(timer);
+        }
+      }, 1600);
+    });
+  }
+</script>
+<script>
+  const formEl = document.getElementById('intake-form');
+  if (formEl) {
+    formEl.addEventListener('submit', () => {
+      const timerEl = document.getElementById('live-timer');
+      const barEl = document.getElementById('live-bar');
+      const subEl = document.getElementById('live-substatus');
+      const messages = [
+        'Reading discharge text and isolating medication lines...',
+        'Structuring plain-language instructions and follow-up dates...',
+        'Cross-checking every dose and number against the original source...',
+        'Finalizing faithfulness gate and preparing patient artifacts...'
+      ];
+      let sec = 0;
+      setInterval(() => {
+        sec++;
+        const m = Math.floor(sec / 60);
+        const s = String(sec % 60).padStart(2, '0');
+        if (timerEl) timerEl.textContent = m + ':' + s;
+        if (barEl) barEl.style.width = Math.min(94, 12 + sec * 2.5) + '%';
+        if (subEl) subEl.textContent = messages[Math.min(messages.length - 1, Math.floor(sec / 6))];
+      }, 1000);
+    });
+  }
+
+  (function manageRecentRuns() {
+    const KEY = 'medplain_recent_runs_v1';
+    let runs = [];
+    try { runs = JSON.parse(localStorage.getItem(KEY) || '[]'); } catch (e) {}
+
+    const verdictEl = document.querySelector('.verdict');
+    if (verdictEl) {
+      const summaryId = '{{ result.summary_id if result else "" }}';
+      const verdict = '{{ result.verdict if result else "" }}';
+      const headline = '{{ result.headline|e if result else "" }}';
+      const generatedAt = '{{ result.generated_at if result else "" }}';
+      const mainClone = document.getElementById('main').cloneNode(true);
+      const sec = mainClone.querySelector('#recent-runs-section');
+      if (sec) sec.remove();
+      if (summaryId) {
+        runs = runs.filter(r => r.id !== summaryId);
+        runs.unshift({ id: summaryId, verdict, headline, time: generatedAt || new Date().toLocaleTimeString(), html: mainClone.innerHTML });
+        runs = runs.slice(0, 6);
+        try { localStorage.setItem(KEY, JSON.stringify(runs)); } catch (e) {}
+      }
+    }
+
+    const section = document.getElementById('recent-runs-section');
+    const list = document.getElementById('recent-runs-list');
+    if (section && list && runs.length > 0) {
+      section.hidden = false;
+      list.innerHTML = runs.map((r, idx) => `
+        <div style="display:flex; align-items:center; justify-content:space-between; gap:14px; padding:14px 18px; border-radius:14px; background:#f8fbf9; border:1px solid #e3ebe7;">
+          <div style="min-width:0;">
+            <div style="display:flex; align-items:center; gap:8px; margin-bottom:4px;">
+              <span style="font-family:'IBM Plex Mono',monospace; font-size:12px; font-weight:700; color:#0f5c45;">${r.id}</span>
+              <span style="font-size:11px; font-weight:700; padding:2px 8px; border-radius:999px; background:${r.verdict === 'VERIFIED' ? '#d1fae5' : '#fef3c7'}; color:${r.verdict === 'VERIFIED' ? '#065f46' : '#92400e'};">${r.verdict || 'SAVED'}</span>
+              <span style="font-size:11.5px; color:#64748b;">${r.time}</span>
+            </div>
+            <div style="font-size:13.5px; color:#1e293b; white-space:nowrap; overflow:hidden; text-overflow:ellipsis;">${r.headline}</div>
+          </div>
+          <button type="button" onclick="openSavedReport(${idx})" style="flex-shrink:0; background:#0f5c45; color:#fff; border:none; border-radius:999px; padding:8px 16px; font-size:12.5px; font-weight:600; cursor:pointer;">View report</button>
+        </div>
+      `).join('');
+    }
+
+    window.openSavedReport = function(idx) {
+      const r = runs[idx];
+      if (!r) return;
+      document.getElementById('saved-report-title').textContent = 'REPORT · ' + r.id + ' (' + r.verdict + ')';
+      document.getElementById('saved-report-body').innerHTML = r.html;
+      document.getElementById('saved-report-dialog').showModal();
+    };
+
+    window.clearRecentRuns = function() {
+      localStorage.removeItem(KEY);
+      if (section) section.hidden = true;
+    };
+  })();
+</script>
+
 </body>
 </html>

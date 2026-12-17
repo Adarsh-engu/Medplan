@@ -1,0 +1,544 @@
+<!doctype html>
+<html lang="en">
+<head>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <meta name="color-scheme" content="light">
+    <meta name="theme-color" content="#0f5c45">
+    <title>medplain · Plain-language discharge plans</title>
+    <link rel="stylesheet" href="/static/medplain.css">
+    <style>
+        :root {
+            --emerald-deep: #0b4634;
+            --emerald-primary: #0f5c45;
+            --emerald-mint: #d1fae5;
+            --ink-dark: #14221d;
+            --ink-muted: #52635d;
+        }
+
+        * { box-sizing: border-box; }
+
+        body.landing-shell {
+            margin: 0;
+            min-height: 100vh;
+            background:
+                    radial-gradient(circle at 8% 12%, rgba(16, 185, 129, 0.09) 0%, transparent 42%),
+                    radial-gradient(circle at 92% 18%, rgba(15, 92, 69, 0.08) 0%, transparent 45%),
+                    #f3f5f2;
+            font-family: "IBM Plex Sans", -apple-system, BlinkMacSystemFont, sans-serif;
+            color: var(--ink-dark);
+            display: flex;
+            flex-direction: column;
+            overflow-x: hidden;
+        }
+
+        /* Top Nav */
+        .nav {
+            max-width: 1180px;
+            width: 100%;
+            margin: 0 auto;
+            padding: 20px 28px;
+            display: flex;
+            align-items: center;
+            justify-content: space-between;
+            gap: 16px;
+        }
+        .brand {
+            font-family: "Source Serif 4", Georgia, serif;
+            font-size: 24px;
+            font-weight: 700;
+            color: var(--emerald-primary);
+            text-decoration: none;
+            display: inline-flex;
+            align-items: center;
+            gap: 10px;
+        }
+        .brand__square {
+            width: 11px;
+            height: 11px;
+            background: var(--emerald-primary);
+            border-radius: 3px;
+            box-shadow: 0 0 0 4px rgba(15, 92, 69, 0.14);
+        }
+        .nav__actions {
+            display: flex;
+            align-items: center;
+            gap: 18px;
+        }
+        .nav__link {
+            font-size: 13.5px;
+            font-weight: 600;
+            color: var(--ink-muted);
+            text-decoration: none;
+            transition: color 0.2s ease;
+        }
+        .nav__link:hover { color: var(--emerald-primary); }
+
+        .btn-primary {
+            display: inline-flex;
+            align-items: center;
+            gap: 8px;
+            background: var(--emerald-primary);
+            color: #ffffff;
+            text-decoration: none;
+            padding: 12px 24px;
+            border-radius: 999px;
+            font-size: 14.5px;
+            font-weight: 600;
+            box-shadow: 0 10px 24px rgba(15, 92, 69, 0.24);
+            transition: transform 0.2s ease, background 0.2s ease, box-shadow 0.2s ease;
+        }
+        .btn-primary:hover {
+            background: var(--emerald-deep);
+            transform: translateY(-1px);
+            box-shadow: 0 14px 28px rgba(15, 92, 69, 0.3);
+        }
+
+        /* Hero Stage */
+        .hero {
+            max-width: 1180px;
+            width: 100%;
+            margin: 0 auto;
+            padding: 28px 28px 44px;
+            display: grid;
+            grid-template-columns: 1.02fr 0.98fr;
+            gap: 44px;
+            align-items: center;
+        }
+
+        .pill {
+            display: inline-flex;
+            align-items: center;
+            gap: 8px;
+            background: #ffffff;
+            border: 1px solid rgba(15, 92, 69, 0.14);
+            color: var(--emerald-primary);
+            padding: 7px 14px;
+            border-radius: 999px;
+            font-size: 11.5px;
+            font-weight: 700;
+            letter-spacing: 0.06em;
+            text-transform: uppercase;
+            margin-bottom: 20px;
+            box-shadow: 0 4px 14px rgba(15, 92, 69, 0.06);
+        }
+        .pill__dot {
+            width: 8px;
+            height: 8px;
+            border-radius: 50%;
+            background: #10b981;
+            animation: pulseDot 2s infinite;
+        }
+        @keyframes pulseDot {
+            0%, 100% { box-shadow: 0 0 0 0 rgba(16, 185, 129, 0.55); }
+            50% { box-shadow: 0 0 0 6px rgba(16, 185, 129, 0); }
+        }
+
+        .hero h1 {
+            font-family: "Source Serif 4", Georgia, serif;
+            font-size: 48px;
+            line-height: 1.1;
+            font-weight: 600;
+            color: #0b3628;
+            margin: 0 0 16px;
+            letter-spacing: -0.02em;
+        }
+        .hero h1 em {
+            font-style: italic;
+            color: var(--emerald-primary);
+        }
+        .hero__lede {
+            font-size: 16px;
+            line-height: 1.62;
+            color: var(--ink-muted);
+            margin: 0 0 28px;
+            max-width: 520px;
+        }
+        .hero__cta-row {
+            display: flex;
+            align-items: center;
+            gap: 18px;
+            flex-wrap: wrap;
+            margin-bottom: 34px;
+        }
+        .hero__note {
+            font-size: 13px;
+            color: var(--ink-muted);
+            font-weight: 500;
+        }
+
+        .hero-metrics {
+            display: grid;
+            grid-template-columns: repeat(3, 1fr);
+            gap: 12px;
+            max-width: 540px;
+        }
+        .metric-box {
+            background: rgba(255, 255, 255, 0.85);
+            border: 1px solid rgba(15, 92, 69, 0.1);
+            border-radius: 16px;
+            padding: 14px 16px;
+            backdrop-filter: blur(8px);
+        }
+        .metric-box strong {
+            display: block;
+            font-family: "IBM Plex Mono", monospace;
+            font-size: 15px;
+            color: var(--emerald-deep);
+            margin-bottom: 3px;
+        }
+        .metric-box span {
+            font-size: 12px;
+            color: var(--ink-muted);
+            line-height: 1.35;
+            display: block;
+        }
+
+        /* Right Interactive Glass Stage */
+        .glass-stage {
+            position: relative;
+            border-radius: 28px;
+            background:
+                    radial-gradient(circle at 18% 18%, #d1fae5 0%, transparent 52%),
+                    radial-gradient(circle at 86% 24%, #6ee7b7 0%, transparent 48%),
+                    radial-gradient(circle at 80% 88%, #0b4634 0%, transparent 65%),
+                    linear-gradient(155deg, #e5f4ee 0%, #9ad1ba 50%, #17624a 100%);
+            padding: 28px;
+            box-shadow: 0 28px 65px rgba(15, 92, 69, 0.16);
+            border: 1px solid rgba(255, 255, 255, 0.75);
+            overflow: hidden;
+        }
+        .glass-stage__svg {
+            position: absolute;
+            inset: 0;
+            width: 100%;
+            height: 100%;
+            pointer-events: none;
+            opacity: 0.34;
+        }
+
+        .mode-tabs {
+            position: relative;
+            z-index: 2;
+            display: flex;
+            gap: 6px;
+            background: rgba(255, 255, 255, 0.45);
+            backdrop-filter: blur(12px);
+            padding: 5px;
+            border-radius: 999px;
+            margin-bottom: 18px;
+            border: 1px solid rgba(255, 255, 255, 0.7);
+        }
+        .mode-tab {
+            flex: 1;
+            border: none;
+            background: transparent;
+            color: #0b3628;
+            font-size: 12px;
+            font-weight: 600;
+            padding: 8px 12px;
+            border-radius: 999px;
+            cursor: pointer;
+            transition: all 0.22s ease;
+        }
+        .mode-tab.is-active {
+            background: #ffffff;
+            color: var(--emerald-primary);
+            box-shadow: 0 4px 12px rgba(10, 63, 47, 0.12);
+        }
+
+        .preview-card {
+            position: relative;
+            z-index: 2;
+            background: rgba(255, 255, 255, 0.78);
+            backdrop-filter: blur(20px);
+            -webkit-backdrop-filter: blur(20px);
+            border: 1.5px solid rgba(255, 255, 255, 0.92);
+            border-radius: 22px;
+            padding: 22px;
+            box-shadow: 0 18px 40px rgba(10, 63, 47, 0.12);
+        }
+        .preview-panel { display: none; animation: fadeIn 0.28s ease; }
+        .preview-panel.is-active { display: block; }
+        @keyframes fadeIn {
+            from { opacity: 0; transform: translateY(6px); }
+            to { opacity: 1; transform: translateY(0); }
+        }
+
+        .preview-head {
+            display: flex;
+            align-items: center;
+            justify-content: space-between;
+            margin-bottom: 14px;
+        }
+        .preview-head__title {
+            font-size: 12px;
+            font-weight: 700;
+            text-transform: uppercase;
+            letter-spacing: 0.06em;
+            color: var(--emerald-deep);
+        }
+        .badge-pass {
+            font-size: 10.5px;
+            font-weight: 700;
+            padding: 4px 10px;
+            border-radius: 999px;
+            background: #d1fae5;
+            color: #065f46;
+        }
+        .badge-hold {
+            font-size: 10.5px;
+            font-weight: 700;
+            padding: 4px 10px;
+            border-radius: 999px;
+            background: #fef3c7;
+            color: #92400e;
+        }
+
+        .line-item {
+            background: rgba(255, 255, 255, 0.92);
+            border-radius: 13px;
+            padding: 12px 14px;
+            margin-bottom: 10px;
+            font-size: 13.5px;
+            line-height: 1.45;
+            border: 1px solid rgba(15, 92, 69, 0.06);
+        }
+        .line-item:last-child { margin-bottom: 0; }
+        .line-item__meta {
+            display: flex;
+            justify-content: space-between;
+            align-items: center;
+            gap: 8px;
+            font-weight: 600;
+            color: var(--ink-dark);
+        }
+        .line-item__sub {
+            font-family: "IBM Plex Mono", monospace;
+            font-size: 11.5px;
+            color: var(--ink-muted);
+            margin-top: 5px;
+        }
+        .flag-highlight {
+            background: #fef08a;
+            color: #713f12;
+            padding: 1px 5px;
+            border-radius: 5px;
+            font-weight: 600;
+        }
+
+        /* Feature Strip */
+        .workflow-strip {
+            max-width: 1180px;
+            width: 100%;
+            margin: 0 auto 56px;
+            padding: 0 28px;
+        }
+        .workflow-grid {
+            display: grid;
+            grid-template-columns: repeat(3, 1fr);
+            gap: 18px;
+        }
+        .feature-card {
+            background: #ffffff;
+            border: 1px solid rgba(15, 92, 69, 0.09);
+            border-radius: 20px;
+            padding: 22px;
+            box-shadow: 0 10px 28px rgba(15, 92, 69, 0.05);
+        }
+        .feature-card__num {
+            font-family: "IBM Plex Mono", monospace;
+            font-size: 11.5px;
+            font-weight: 700;
+            color: var(--emerald-primary);
+            background: #ecf6f2;
+            display: inline-block;
+            padding: 4px 10px;
+            border-radius: 8px;
+            margin-bottom: 12px;
+        }
+        .feature-card h2 {
+            font-family: "Source Serif 4", Georgia, serif;
+            font-size: 20px;
+            margin: 0 0 8px;
+            color: #0b3628;
+        }
+        .feature-card p {
+            margin: 0;
+            font-size: 13.5px;
+            line-height: 1.55;
+            color: var(--ink-muted);
+        }
+
+        @media (max-width: 920px) {
+            .hero, .workflow-grid { grid-template-columns: 1fr; }
+            .hero h1 { font-size: 36px; }
+            .hero-metrics { grid-template-columns: 1fr; }
+        }
+    </style>
+</head>
+<body class="landing-shell">
+
+<header class="nav">
+    <a class="brand" href="/"><span class="brand__square"></span>medplain</a>
+    <div class="nav__actions">
+        <a class="nav__link" href="#how-it-works">How it works</a>
+        <a class="btn-primary" href="/clinician/login">Clinician sign in &rarr;</a>
+    </div>
+</header>
+
+<main class="hero">
+    <div>
+        <span class="pill"><span class="pill__dot"></span>Discharge plan verification</span>
+        <h1>Discharge plans patients can actually <em>trust</em>.</h1>
+        <p class="hero__lede">
+            medplain turns raw clinical discharge notes into clear English and Telugu care plans—cross-checking every dose, timing, and warning line against the source before anything reaches a patient.
+        </p>
+
+        <div class="hero__cta-row">
+            <a class="btn-primary" href="/clinician/login">Open clinician workspace &rarr;</a>
+            <span class="hero__note">Clinician sign-in required for runs &amp; release</span>
+        </div>
+
+        <div class="hero-metrics">
+            <div class="metric-box">
+                <strong>EN + తెలుగు</strong>
+                <span>Side-by-side plain-language plans</span>
+            </div>
+            <div class="metric-box">
+                <strong>Line-checked</strong>
+                <span>Untraceable claims flagged automatically</span>
+            </div>
+            <div class="metric-box">
+                <strong>Human gate</strong>
+                <span>Clinician sign-off before PDF export</span>
+            </div>
+        </div>
+    </div>
+
+    <div class="glass-stage">
+        <svg class="glass-stage__svg" viewBox="0 0 500 500" fill="none" xmlns="http://www.w3.org/2000/svg" aria-hidden="true">
+            <circle cx="430" cy="80" r="135" stroke="#ffffff" stroke-width="1.5"/>
+            <circle cx="430" cy="80" r="90" stroke="#ffffff" stroke-width="1"/>
+            <path d="M40 450C140 340 280 260 460 190" stroke="#064e3b" stroke-width="2.5" stroke-linecap="round"/>
+        </svg>
+
+        <div class="mode-tabs" role="tablist" aria-label="Preview workflow stages">
+            <button class="mode-tab is-active" type="button" role="tab" aria-selected="true" onclick="switchPreview(0, this)">Faithfulness check</button>
+            <button class="mode-tab" type="button" role="tab" aria-selected="false" onclick="switchPreview(1, this)">EN &amp; Telugu</button>
+            <button class="mode-tab" type="button" role="tab" aria-selected="false" onclick="switchPreview(2, this)">Review gate</button>
+        </div>
+
+        <div class="preview-card">
+            <!-- Tab 0: Faithfulness -->
+            <div class="preview-panel is-active" id="preview-0">
+                <div class="preview-head">
+                    <span class="preview-head__title">Source claim trace</span>
+                    <span class="badge-pass">VERIFIED</span>
+                </div>
+                <div class="line-item">
+                    <div class="line-item__meta">
+                        <span>Amoxicillin 500 mg · 3x daily · 5 days</span>
+                        <span class="badge-pass">MATCHED</span>
+                    </div>
+                    <div class="line-item__sub">Source: "Amoxicillin 500 mg PO TID x 5 days"</div>
+                </div>
+                <div class="line-item">
+                    <div class="line-item__meta">
+                        <span>Follow-up visit in 7 days</span>
+                        <span class="badge-pass">MATCHED</span>
+                    </div>
+                    <div class="line-item__sub">Source: "PCP follow-up in 7 days"</div>
+                </div>
+                <div class="line-item">
+                    <div class="line-item__meta">
+                        <span>Emergency signs: chest pain, fever &gt; 38.9°C</span>
+                        <span class="badge-pass">MATCHED</span>
+                    </div>
+                    <div class="line-item__sub">Source: "Return immediately for dyspnea, chest pain..."</div>
+                </div>
+            </div>
+
+            <!-- Tab 1: Bilingual -->
+            <div class="preview-panel" id="preview-1">
+                <div class="preview-head">
+                    <span class="preview-head__title">Bilingual handoff</span>
+                    <span class="badge-pass">SYNCED</span>
+                </div>
+                <div class="line-item">
+                    <div class="line-item__meta"><span>English (EN)</span><span class="badge-pass">READY</span></div>
+                    <div class="line-item__sub">"Take 1 tablet by mouth three times a day for 5 days."</div>
+                </div>
+                <div class="line-item">
+                    <div class="line-item__meta"><span>తెలుగు (TE)</span><span class="badge-pass">TRANSLATED</span></div>
+                    <div class="line-item__sub">"5 రోజుల పాటు రోజుకు 3 సార్లు నోటి ద్వారా 1 మాత్ర వేసుకోండి."</div>
+                </div>
+                <div class="line-item">
+                    <div class="line-item__meta"><span>Fridge Sheet PDF &amp; Timetable</span><span class="badge-pass">EXPORTABLE</span></div>
+                    <div class="line-item__sub">Morning · Afternoon · Night · As-needed schedule</div>
+                </div>
+            </div>
+
+            <!-- Tab 2: Review Gate -->
+            <div class="preview-panel" id="preview-2">
+                <div class="preview-head">
+                    <span class="preview-head__title">Clinician hold gate</span>
+                    <span class="badge-hold">FLAGGED</span>
+                </div>
+                <div class="line-item">
+                    <div class="line-item__meta">
+                        <span>Unverified instruction held</span>
+                        <span class="badge-hold">REVIEW</span>
+                    </div>
+                    <div class="line-item__sub">
+                        Flagged span: <span class="flag-highlight">extra evening dose</span> not in source note
+                    </div>
+                </div>
+                <div class="line-item">
+                    <div class="line-item__meta">
+                        <span>Patient release status</span>
+                        <span class="badge-hold">LOCKED</span>
+                    </div>
+                    <div class="line-item__sub">PDF &amp; patient account stay held until clinician signs off</div>
+                </div>
+            </div>
+        </div>
+    </div>
+</main>
+
+<section class="workflow-strip" id="how-it-works">
+    <div class="workflow-grid">
+        <article class="feature-card">
+            <span class="feature-card__num">01 · EXTRACT &amp; RENDER</span>
+            <h2>Plain-language structure</h2>
+            <p>Turns dense discharge summaries into clear care steps, medication schedules, and warning signs in English and Telugu.</p>
+        </article>
+        <article class="feature-card">
+            <span class="feature-card__num">02 · FAITHFULNESS CHECK</span>
+            <h2>Catch ungrounded lines</h2>
+            <p>Checks numbers, durations, and safety instructions against the source text and highlights anything that needs a second look.</p>
+        </article>
+        <article class="feature-card">
+            <span class="feature-card__num">03 · CLINICIAN SIGN-OFF</span>
+            <h2>Controlled release</h2>
+            <p>Flagged runs require an authenticated clinician review and note before releasing the fridge sheet or assigning a patient.</p>
+        </article>
+    </div>
+</section>
+
+<script>
+    function switchPreview(index, btn) {
+        document.querySelectorAll('.mode-tab').forEach(tab => {
+            tab.classList.remove('is-active');
+            tab.setAttribute('aria-selected', 'false');
+        });
+        document.querySelectorAll('.preview-panel').forEach(panel => {
+            panel.classList.remove('is-active');
+        });
+        btn.classList.add('is-active');
+        btn.setAttribute('aria-selected', 'true');
+        document.getElementById('preview-' + index).classList.add('is-active');
+    }
+</script>
+</body>
+</html>
