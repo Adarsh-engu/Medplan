@@ -43,7 +43,7 @@
     /* Left Form Panel */
     .split-form { padding: 44px 46px; display: flex; flex-direction: column; justify-content: space-between; background: #ffffff; }
     .form-brand { display: flex; align-items: center; justify-content: space-between; }
-    .form-brand a { font-family: "Source Serif 4", Georgia, serif; font-size: 23px; font-weight: 700; color: var(--emerald-primary); text-decoration: none; display: inline-flex; align-items: center; gap: 9px; }
+    .form-brand__logo { font-family: "Source Serif 4", Georgia, serif; font-size: 23px; font-weight: 700; color: var(--emerald-primary); display: inline-flex; align-items: center; gap: 9px; }
     .form-brand__square { width: 11px; height: 11px; background: var(--emerald-primary); border-radius: 3px; }
     .form-brand__tag { font-size: 11px; font-weight: 600; text-transform: uppercase; letter-spacing: 0.08em; color: var(--emerald-primary); background: #ecf6f2; padding: 5px 12px; border-radius: 999px; }
     .form-header { margin: 26px 0 24px; }
@@ -133,7 +133,7 @@
     <section class="split-form">
       <div>
         <div class="form-brand">
-          <a href="/"><span class="form-brand__square"></span>medplain</a>
+          <span class="form-brand__logo"><span class="form-brand__square"></span>medplain</span>
           <span class="form-brand__tag">Review Access</span>
         </div>
         <div class="form-header">
@@ -160,7 +160,6 @@
       </div>
       <div class="form-footer">
         <span>Authorized clinical staff only</span>
-        <a href="/">&larr; Back to dashboard</a>
       </div>
     </section>
 

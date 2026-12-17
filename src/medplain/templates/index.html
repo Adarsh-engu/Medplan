@@ -470,7 +470,7 @@
           </div>
           <div class="field">
             <label for="review-note">Review note</label>
-            <textarea id="review-note" name="review_note" maxlength="2000" placeholder="Optional: what you verified or corrected"></textarea>
+            <textarea id="review-note" name="review_note" required maxlength="2000" placeholder="What you verified or corrected"></textarea>
           </div>
         </div>
         <div class="gate__actions">
@@ -498,6 +498,20 @@
       Download the one-page fridge sheet (PDF)
     </a>
   </section>
+  {% endif %}
+
+  {% if result.plan_json %}
+  <details>
+    <summary>Structured care plan<span class="count">JSON</span></summary>
+    <div class="disclosure-body"><pre>{{ result.plan_json }}</pre></div>
+  </details>
+  {% endif %}
+
+  {% if result.raw_model_output %}
+  <details>
+    <summary>Raw model output, shown instead of a plan<span class="count">UNVALIDATED</span></summary>
+    <div class="disclosure-body"><pre>{{ result.raw_model_output }}</pre></div>
+  </details>
   {% endif %}
 
   <details>
@@ -548,7 +562,7 @@
                 name="summary"
                 placeholder="Paste the synthetic discharge summary here (medications, follow-up dates, warning signs, activity limits)..."
                 required
-        >{{ summary_text|default('') }}</textarea>
+        >{{ source_text|default('') }}</textarea>
 
         <div class="upload-grid">
           <div class="drop-zone" id="drop-zone">
@@ -566,6 +580,7 @@
         <div class="submit-bar">
         <span style="font-size:12.5px; color:var(--ink-muted);">All runs are checked before release.</span>
         <button class="btn-generate" id="generate-btn" type="submit">Generate &amp; verify plan</button>
+      </div>
       </div>
     </form>
   </section>
@@ -599,7 +614,7 @@
     <div style="display:flex; align-items:center; justify-content:space-between; margin-bottom:16px;">
       <div>
         <span style="font-size:11px; font-weight:700; letter-spacing:0.08em; text-transform:uppercase; color:#0f5c45;">Session History</span>
-        <h2 style="font-family:'Source Serif 4',Georgia,serif; font-size:22px; margin:4px 0 0; color:#14221d;">Recent verification reports</h2>
+        <h2 style="font-family:'Source Serif 4',Georgia,serif; font-size:22px; margin:4px 0 0; color:#14221d;">Recent run IDs</h2>
       </div>
       <button type="button" onclick="clearRecentRuns()" style="background:none; border:1px solid #dce3e0; border-radius:999px; padding:6px 14px; font-size:12px; color:#52635d; cursor:pointer;">Clear history</button>
     </div>
@@ -678,7 +693,7 @@
         dropSub.textContent = summaryFile.files[0].name;
         if (summaryText) summaryText.required = false;
       } else {
-        dropSub.textContent = '.txt, .pdf, or .docx';
+        dropSub.textContent = '.txt plain text';
         if (summaryText) summaryText.required = true;
       }
     });
