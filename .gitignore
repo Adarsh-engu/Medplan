@@ -1,6 +1,7 @@
 __pycache__/
 *.pyc
 .env
+.idea/
 .venv/
 out.txt
 src/medplain.egg-info/

@@ -138,20 +138,4 @@
       sheet.hidden = true;
     }
   });
-  const summaryBox = document.getElementById('summary');
-  const wordBadge = document.getElementById('wordCounter');
-  function syncWordCount() {
-    if (!summaryBox || !wordBadge) return;
-    const words = summaryBox.value.trim();
-    const n = words ? words.split(/\s+/).length : 0;
-    wordBadge.textContent = n + (n === 1 ? ' word' : ' words');
-  }
-  if (summaryBox) { summaryBox.addEventListener('input', syncWordCount); syncWordCount(); }
-
-  window.loadSampleSummary = function() {
-    if (!summaryBox) return;
-    summaryBox.value = "DISCHARGE SUMMARY\nDiagnosis: Type 2 Diabetes Mellitus with Hypertension.\n\nMedications:\n1. Tab. Metformin 500 mg - 1 tablet twice daily after meals for 30 days.\n2. Tab. Telmisartan 40 mg - 1 tablet once daily in the morning for 30 days.\n\nHome Care:\n- Follow a low-salt, low-sugar diet and walk 20-30 minutes daily.\n- Return immediately for dizziness, cold sweats, or chest pain.\n- Follow up in General Medicine OPD after 14 days.";
-    syncWordCount();
-  };
-
 })();

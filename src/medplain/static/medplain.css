@@ -694,7 +694,7 @@ details pre {
     background-color: #f4f7f5;
     background-image:
             radial-gradient(circle at 80% 35%, rgba(16, 185, 129, 0.08) 0%, transparent 50%),
-            url("data:image/svg+xml,%3Csvg width='120' height='120' viewBox='0 0 120 120' xmlns='http://w3.org fill='none' stroke='%23164e3f' stroke-width='1' stroke-opacity='0.055'%3E%3Cpath d='M60 15 C60 45, 60 75, 60 105'/%3E%3Cpath d='M60 32 C74 24, 86 28, 90 36 C80 42, 68 38, 60 32 Z'/%3E%3Cpath d='M60 48 C46 40, 34 44, 30 52 C40 58, 52 54, 60 48 Z'/%3E%3Cpath d='M60 66 C74 58, 86 62, 90 70 C80 76, 68 72, 60 66 Z'/%3E%3Cpath d='M60 82 C46 74, 34 78, 30 86 C40 92, 52 88, 60 82 Z'/%3E%3C/g%3E%3C/svg%3E");
+            url("data:image/svg+xml,%3Csvg width='120' height='120' viewBox='0 0 120 120' xmlns='http://www.w3.org/2000/svg' fill='none' stroke='%23164e3f' stroke-width='1' stroke-opacity='0.055'%3E%3Cg%3E%3Cpath d='M60 15 C60 45, 60 75, 60 105'/%3E%3Cpath d='M60 32 C74 24, 86 28, 90 36 C80 42, 68 38, 60 32 Z'/%3E%3Cpath d='M60 48 C46 40, 34 44, 30 52 C40 58, 52 54, 60 48 Z'/%3E%3Cpath d='M60 66 C74 58, 86 62, 90 70 C80 76, 68 72, 60 66 Z'/%3E%3Cpath d='M60 82 C46 74, 34 78, 30 86 C40 92, 52 88, 60 82 Z'/%3E%3C/g%3E%3C/svg%3E");
     background-size: cover, 120px 120px;
   }
 
@@ -1048,7 +1048,7 @@ body {
   background-color: #f4f7f5;
   background-image:
           radial-gradient(circle at 80% 35%, rgba(16, 185, 129, 0.08) 0%, transparent 50%),
-          url("data:image/svg+xml,%3Csvg width='120' height='120' viewBox='0 0 120 120' xmlns='http://w3.org fill='none' stroke='%23164e3f' stroke-width='1' stroke-opacity='0.055'%3E%3Cpath d='M60 15 C60 45, 60 75, 60 105'/%3E%3Cpath d='M60 32 C74 24, 86 28, 90 36 C80 42, 68 38, 60 32 Z'/%3E%3Cpath d='M60 48 C46 40, 34 44, 30 52 C40 58, 52 54, 60 48 Z'/%3E%3Cpath d='M60 66 C74 58, 86 62, 90 70 C80 76, 68 72, 60 66 Z'/%3E%3Cpath d='M60 82 C46 74, 34 78, 30 86 C40 92, 52 88, 60 82 Z'/%3E%3C/g%3E%3C/svg%3E");
+          url("data:image/svg+xml,%3Csvg width='120' height='120' viewBox='0 0 120 120' xmlns='http://www.w3.org/2000/svg' fill='none' stroke='%23164e3f' stroke-width='1' stroke-opacity='0.055'%3E%3Cg%3E%3Cpath d='M60 15 C60 45, 60 75, 60 105'/%3E%3Cpath d='M60 32 C74 24, 86 28, 90 36 C80 42, 68 38, 60 32 Z'/%3E%3Cpath d='M60 48 C46 40, 34 44, 30 52 C40 58, 52 54, 60 48 Z'/%3E%3Cpath d='M60 66 C74 58, 86 62, 90 70 C80 76, 68 72, 60 66 Z'/%3E%3Cpath d='M60 82 C46 74, 34 78, 30 86 C40 92, 52 88, 60 82 Z'/%3E%3C/g%3E%3C/svg%3E");
   background-size: cover, 120px 120px;
 }
 /* Outer green gradient container */

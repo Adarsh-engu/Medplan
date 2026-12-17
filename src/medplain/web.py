@@ -591,11 +591,7 @@ def _page(request: Request, context: dict[str, object], status_code: int = 200) 
 @app.get("/", response_class=HTMLResponse)
 def index(request: Request) -> Response:
     if _clinician_name(request) is None:
-        return templates.TemplateResponse(
-            request=request,
-            name="landing.html",
-            context={},
-        )
+        return RedirectResponse("/clinician/login", status_code=303)
     return _page(request, _context())
 
 
@@ -659,6 +655,12 @@ async def clinician_login(request: Request) -> HTMLResponse:
             _context(result=pending.result, source_text=pending.source_text),
         )
     return RedirectResponse("/", status_code=303)
+
+
+@app.post("/clinician/logout")
+async def clinician_logout(request: Request) -> RedirectResponse:
+    request.session.clear()
+    return RedirectResponse("/clinician/login", status_code=303)
 
 
 @app.post(
@@ -846,6 +848,16 @@ async def submit_review(request: Request) -> HTMLResponse:
                 result=pending.result,
                 source_text=pending.source_text,
                 error="Enter a reviewer name and review note.",
+            ),
+            status_code=400,
+        )
+    if len(raw_note) > 2000:
+        return _page(
+            request,
+            _context(
+                result=pending.result,
+                source_text=pending.source_text,
+                error="Review note must be 2000 characters or fewer.",
             ),
             status_code=400,
         )

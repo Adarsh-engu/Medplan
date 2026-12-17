@@ -105,6 +105,24 @@ def test_logged_in_clinician_sees_the_dashboard():
     assert response.status_code == 200
     assert "<textarea" in response.text
     assert "Discharge summary" in response.text
+    assert 'id="include-telugu" name="translate" value="1" checked' in response.text
+
+
+def test_clinician_logout_clears_session_and_redirects_to_login():
+    client = TestClient(app)
+    csrf_token = _login(client)
+
+    response = client.post(
+        "/clinician/logout",
+        data={"csrf_token": csrf_token},
+        follow_redirects=False,
+    )
+
+    assert response.status_code == 303
+    assert response.headers["location"] == "/clinician/login"
+    dashboard = client.get("/", follow_redirects=False)
+    assert dashboard.status_code == 303
+    assert dashboard.headers["location"] == "/clinician/login"
 
 
 def test_dashboard_submission_redirects_without_clinician_session():
@@ -168,6 +186,8 @@ def test_run_renders_english_and_telugu(monkeypatch):
     assert "Metformin: Take 500 mg twice daily." in response.text
     assert "మీ మందులు" in response.text
     assert COVERAGE in response.text
+    assert "Source discharge summary" in response.text
+    assert "<pre>Patient: synthetic</pre>" in response.text
     assert 'download="medplain-fridge-sheet.pdf"' in response.text
     assert "Download the one-page fridge sheet (PDF)" in response.text
 
@@ -561,6 +581,41 @@ def test_web_review_rejects_invalid_csrf_token(
     assert response.status_code == 403
     assert not review_path.exists()
     assert result.review_token in web._PENDING_WEB_RUNS
+    web._PENDING_WEB_RUNS.clear()
+
+
+def test_web_review_rejects_notes_over_2000_characters(tmp_path, monkeypatch):
+    review_path = tmp_path / "reviews.jsonl"
+    pending_path = tmp_path / "pending.jsonl"
+    monkeypatch.setattr(review, "REVIEW_LOG_PATH", review_path)
+    monkeypatch.setattr(review, "PENDING_REVIEW_PATH", pending_path)
+    result = _result(verified=False)
+    result.summary_id = "H2S-WEB-LONG-NOTE"
+    result.review_required = True
+    result.review_flags = ["Unverified content: unexpected 750 mg"]
+    result.review_token = "web-long-note-token"
+    web._PENDING_WEB_RUNS.clear()
+    web._PENDING_WEB_RUNS[result.review_token] = web._PendingWebRun(
+        result,
+        None,
+        "Synthetic source summary.",
+    )
+    client = TestClient(app)
+    csrf_token = _login(client)
+
+    response = client.post(
+        "/review",
+        data={
+            "review_token": result.review_token,
+            "csrf_token": csrf_token,
+            "reviewer": "Nurse Example",
+            "review_note": "x" * 2001,
+        },
+    )
+
+    assert response.status_code == 400
+    assert "2000 characters or fewer" in response.text
+    assert not review_path.exists()
     web._PENDING_WEB_RUNS.clear()
 
 

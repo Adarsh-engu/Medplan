@@ -470,11 +470,12 @@
           </div>
           <div class="field">
             <label for="review-note">Review note</label>
-            <input id="review-note" name="review_note" type="text" maxlength="500" placeholder="Optional: what you verified or corrected">
+            <textarea id="review-note" name="review_note" maxlength="2000" placeholder="Optional: what you verified or corrected"></textarea>
           </div>
         </div>
         <div class="gate__actions">
           <button class="btn" type="submit">Record review and release plan</button>
+          <span class="locked">Download disabled until reviewed</span>
         </div>
       </form>
       {% else %}
@@ -485,6 +486,24 @@
     </div>
   </section>
   {% endif %}
+
+  {% if result.fridge_sheet_data_uri %}
+  <section class="export{{ ' gate-unlock' if result.reviewer else '' }}">
+    <div>
+      <p class="what">One-page fridge sheet</p>
+      <p class="who">{{ 'Cleared by ' ~ result.reviewer if result.reviewer else 'Cleared by the faithfulness check' }} · PDF, one page</p>
+    </div>
+    <a class="btn" href="{{ result.fridge_sheet_data_uri }}" download="medplain-fridge-sheet.pdf">
+      <svg width="14" height="14" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3v12m0 0l-4.5-4.5M12 15l4.5-4.5M4 19h16" fill="none" stroke="currentColor" stroke-width="2"/></svg>
+      Download the one-page fridge sheet (PDF)
+    </a>
+  </section>
+  {% endif %}
+
+  <details>
+    <summary>Source discharge summary<span class="count">{{ source_text.split()|length }} WORDS</span></summary>
+    <div class="disclosure-body"><pre>{{ source_text }}</pre></div>
+  </details>
 
   {% else %}
 
@@ -539,7 +558,7 @@
           </div>
 
           <label class="translate-card" for="include-telugu">
-            <input type="checkbox" id="include-telugu" name="translate" value="1">
+            <input type="checkbox" id="include-telugu" name="translate" value="1" {% if translate %}checked{% endif %}>
             <span>Include Telugu (TE) plain-language translation</span>
           </label>
         </div>
@@ -586,14 +605,6 @@
     </div>
     <div id="recent-runs-list" style="display:grid; gap:10px;"></div>
   </section>
-
-  <dialog id="saved-report-dialog" style="width:min(1080px, calc(100% - 32px)); max-height:88vh; border:1px solid #cbd5e1; border-radius:22px; padding:0; background:#faf8f3; box-shadow:0 25px 60px rgba(0,0,0,0.25);">
-    <div style="position:sticky; top:0; z-index:10; display:flex; align-items:center; justify-content:space-between; padding:16px 24px; background:#ffffff; border-bottom:1px solid #e2e8f0;">
-      <strong id="saved-report-title" style="font-family:'IBM Plex Mono',monospace; font-size:13px; color:#0f5c45;">Saved Report</strong>
-      <button type="button" onclick="document.getElementById('saved-report-dialog').close()" style="background:#0f5c45; color:#ffffff; border:none; border-radius:999px; padding:7px 16px; font-size:12.5px; font-weight:600; cursor:pointer;">Close</button>
-    </div>
-    <div id="saved-report-body" style="padding:24px;"></div>
-  </dialog>
 
 </main>
 
@@ -724,20 +735,25 @@
   (function manageRecentRuns() {
     const KEY = 'medplain_recent_runs_v1';
     let runs = [];
-    try { runs = JSON.parse(localStorage.getItem(KEY) || '[]'); } catch (e) {}
+    try {
+      const saved = JSON.parse(localStorage.getItem(KEY) || '[]');
+      if (!Array.isArray(saved)) throw new Error('Invalid session history');
+      runs = saved
+        .filter(run => run && typeof run.id === 'string' && typeof run.time === 'string')
+        .map(run => ({ id: run.id, time: run.time }));
+      if (runs.length) localStorage.setItem(KEY, JSON.stringify(runs));
+      else localStorage.removeItem(KEY);
+    } catch (e) {
+      localStorage.removeItem(KEY);
+    }
 
     const verdictEl = document.querySelector('.verdict');
     if (verdictEl) {
       const summaryId = '{{ result.summary_id if result else "" }}';
-      const verdict = '{{ result.verdict if result else "" }}';
-      const headline = '{{ result.headline|e if result else "" }}';
       const generatedAt = '{{ result.generated_at if result else "" }}';
-      const mainClone = document.getElementById('main').cloneNode(true);
-      const sec = mainClone.querySelector('#recent-runs-section');
-      if (sec) sec.remove();
       if (summaryId) {
         runs = runs.filter(r => r.id !== summaryId);
-        runs.unshift({ id: summaryId, verdict, headline, time: generatedAt || new Date().toLocaleTimeString(), html: mainClone.innerHTML });
+        runs.unshift({ id: summaryId, time: generatedAt || new Date().toLocaleTimeString() });
         runs = runs.slice(0, 6);
         try { localStorage.setItem(KEY, JSON.stringify(runs)); } catch (e) {}
       }
@@ -747,28 +763,19 @@
     const list = document.getElementById('recent-runs-list');
     if (section && list && runs.length > 0) {
       section.hidden = false;
-      list.innerHTML = runs.map((r, idx) => `
-        <div style="display:flex; align-items:center; justify-content:space-between; gap:14px; padding:14px 18px; border-radius:14px; background:#f8fbf9; border:1px solid #e3ebe7;">
-          <div style="min-width:0;">
-            <div style="display:flex; align-items:center; gap:8px; margin-bottom:4px;">
-              <span style="font-family:'IBM Plex Mono',monospace; font-size:12px; font-weight:700; color:#0f5c45;">${r.id}</span>
-              <span style="font-size:11px; font-weight:700; padding:2px 8px; border-radius:999px; background:${r.verdict === 'VERIFIED' ? '#d1fae5' : '#fef3c7'}; color:${r.verdict === 'VERIFIED' ? '#065f46' : '#92400e'};">${r.verdict || 'SAVED'}</span>
-              <span style="font-size:11.5px; color:#64748b;">${r.time}</span>
-            </div>
-            <div style="font-size:13.5px; color:#1e293b; white-space:nowrap; overflow:hidden; text-overflow:ellipsis;">${r.headline}</div>
-          </div>
-          <button type="button" onclick="openSavedReport(${idx})" style="flex-shrink:0; background:#0f5c45; color:#fff; border:none; border-radius:999px; padding:8px 16px; font-size:12.5px; font-weight:600; cursor:pointer;">View report</button>
-        </div>
-      `).join('');
+      runs.forEach(run => {
+        const row = document.createElement('div');
+        row.style.cssText = 'display:flex;align-items:center;justify-content:space-between;gap:14px;padding:14px 18px;border-radius:14px;background:#f8fbf9;border:1px solid #e3ebe7;';
+        const identity = document.createElement('span');
+        identity.style.cssText = "font-family:'IBM Plex Mono',monospace;font-size:12px;font-weight:700;color:#0f5c45;";
+        identity.textContent = run.id;
+        const timestamp = document.createElement('time');
+        timestamp.style.cssText = 'font-size:11.5px;color:#64748b;';
+        timestamp.textContent = run.time;
+        row.append(identity, timestamp);
+        list.append(row);
+      });
     }
-
-    window.openSavedReport = function(idx) {
-      const r = runs[idx];
-      if (!r) return;
-      document.getElementById('saved-report-title').textContent = 'REPORT · ' + r.id + ' (' + r.verdict + ')';
-      document.getElementById('saved-report-body').innerHTML = r.html;
-      document.getElementById('saved-report-dialog').showModal();
-    };
 
     window.clearRecentRuns = function() {
       localStorage.removeItem(KEY);
