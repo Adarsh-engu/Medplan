@@ -10,6 +10,7 @@ import {
   type PropsWithChildren,
 } from 'react';
 
+import { refreshAccountsState } from '@/carePlanBundle';
 import {
   BUNDLED_PATIENT_ACCOUNTS,
   fetchPatientAccounts,
@@ -67,6 +68,16 @@ export function SessionProvider({ children }: PropsWithChildren) {
   const [storageError, setStorageError] = useState<string | null>(null);
   const accountRequest = useRef<Promise<void> | null>(null);
   const storageQueue = useRef<Promise<void>>(Promise.resolve());
+  const accountsRef = useRef<DemoAccount[]>(accounts);
+  const currentPatientIdRef = useRef<PatientDataId | null>(currentPatientId);
+
+  useEffect(() => {
+    accountsRef.current = accounts;
+  }, [accounts]);
+
+  useEffect(() => {
+    currentPatientIdRef.current = currentPatientId;
+  }, [currentPatientId]);
 
   useEffect(() => {
     let active = true;
@@ -116,13 +127,18 @@ export function SessionProvider({ children }: PropsWithChildren) {
     if (accountRequest.current) return accountRequest.current;
     setAccountsLoading(true);
     setAccountsError(null);
-    const request = fetchPatientAccounts()
-      .then((loadedAccounts) => {
-        setAccounts(mergePatientAccounts(loadedAccounts));
-        setAccountsLoaded(true);
-      })
-      .catch((error: unknown) => {
-        setAccountsError(errorMessage(error));
+    const request = refreshAccountsState(
+      accountsRef.current,
+      currentPatientIdRef.current,
+      fetchPatientAccounts,
+      mergePatientAccounts,
+    )
+      .then((outcome) => {
+        setAccounts(outcome.accounts);
+        if (outcome.error === null && outcome.refreshedCurrentUser) {
+          setCurrentUser(outcome.refreshedCurrentUser);
+        }
+        setAccountsError(outcome.error);
         setAccountsLoaded(true);
       })
       .finally(() => {
