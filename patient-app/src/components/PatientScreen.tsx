@@ -1,5 +1,6 @@
 import { useState, type PropsWithChildren } from 'react';
 import {
+  ActivityIndicator,
   Platform,
   Pressable,
   RefreshControl,
@@ -29,6 +30,7 @@ export function PatientScreen({ title, subtitle, eyebrow, children }: PatientScr
     currentUser,
     currentPatientId,
     accounts,
+    accountsLoading,
     patientLanguages,
     setPatientLanguage,
     accountsError,
@@ -36,30 +38,21 @@ export function PatientScreen({ title, subtitle, eyebrow, children }: PatientScr
     storageError,
   } = useSession();
   const [refreshing, setRefreshing] = useState(false);
-  const [refreshError, setRefreshError] = useState('');
   const account = accounts.find((patient) => patient.dataId === currentPatientId);
   const staticBundle = currentPatientId ? resolvePatientBundle(currentPatientId) : undefined;
-  const planHeld = account
-    ? account.generation
-      ? account.generation.status !== 'ready'
-      : staticBundle
-        ? !staticBundle.review.verified
-        : true
-    : false;
   const selectedLanguage = currentPatientId
     ? patientLanguages[currentPatientId] ??
       account?.language ??
       staticBundle?.language ??
       'en'
     : 'en';
-  const refreshHeldPlan = async () => {
-    if (!planHeld) return;
+  const isRefreshing = refreshing || accountsLoading;
+
+  const refreshPlan = async () => {
+    if (isRefreshing) return;
     setRefreshing(true);
-    setRefreshError('');
     try {
       await refreshAccounts();
-    } catch (error) {
-      setRefreshError(`Could not check the plan status: ${error instanceof Error ? error.message : String(error)}`);
     } finally {
       setRefreshing(false);
     }
@@ -69,9 +62,9 @@ export function PatientScreen({ title, subtitle, eyebrow, children }: PatientScr
     <SafeAreaView style={styles.safeArea} edges={['top']}>
       <ScrollView
         contentContainerStyle={styles.content}
-        refreshControl={planHeld ? (
-          <RefreshControl refreshing={refreshing} onRefresh={() => void refreshHeldPlan()} />
-        ) : undefined}
+        refreshControl={
+          <RefreshControl refreshing={isRefreshing} onRefresh={() => void refreshPlan()} />
+        }
       >
         <View style={styles.heading}>
           <Text style={styles.eyebrow}>
@@ -80,49 +73,55 @@ export function PatientScreen({ title, subtitle, eyebrow, children }: PatientScr
           <Text style={styles.title}>{title}</Text>
           {subtitle ? <Text style={styles.subtitle}>{subtitle}</Text> : null}
           {currentPatientId ? (
-            <View style={styles.languageToggle}>
-              {(['te', 'en'] as const).map((language) => (
-                <Pressable
-                  key={language}
-                  accessibilityRole="button"
-                  accessibilityState={{ selected: selectedLanguage === language }}
-                  onPress={() => setPatientLanguage(currentPatientId, language)}
-                  style={[
-                    styles.languageOption,
-                    selectedLanguage === language && styles.languageSelected,
-                  ]}
-                >
-                  <Text
+            <View style={styles.controlsRow}>
+              <View style={styles.languageToggle}>
+                {(['te', 'en'] as const).map((language) => (
+                  <Pressable
+                    key={language}
+                    accessibilityRole="button"
+                    accessibilityState={{ selected: selectedLanguage === language }}
+                    onPress={() => setPatientLanguage(currentPatientId, language)}
                     style={[
-                      styles.languageText,
-                      selectedLanguage === language && styles.languageTextSelected,
+                      styles.languageOption,
+                      selectedLanguage === language && styles.languageSelected,
                     ]}
                   >
-                    {language === 'te' ? 'తెలుగు' : 'English'}
-                  </Text>
-                </Pressable>
-              ))}
+                    <Text
+                      style={[
+                        styles.languageText,
+                        selectedLanguage === language && styles.languageTextSelected,
+                      ]}
+                    >
+                      {language === 'te' ? 'తెలుగు' : 'English'}
+                    </Text>
+                  </Pressable>
+                ))}
+              </View>
+              <Pressable
+                accessibilityRole="button"
+                accessibilityState={{ busy: isRefreshing, disabled: isRefreshing }}
+                disabled={isRefreshing}
+                onPress={() => void refreshPlan()}
+                style={({ pressed }) => [
+                  styles.refreshButton,
+                  isRefreshing && styles.refreshButtonBusy,
+                  pressed && !isRefreshing && styles.refreshButtonPressed,
+                ]}
+              >
+                {isRefreshing ? (
+                  <ActivityIndicator size="small" color={colors.accent} />
+                ) : null}
+                <Text style={styles.refreshText}>
+                  {selectedLanguage === 'te'
+                    ? isRefreshing ? 'తనిఖీ చేస్తోంది…' : 'తాజాకరించు'
+                    : isRefreshing ? 'Refreshing…' : 'Refresh'}
+                </Text>
+              </Pressable>
             </View>
           ) : null}
         </View>
         {storageError ? <Text style={styles.storageError}>{storageError}</Text> : null}
         {accountsError ? <Text style={styles.storageError}>{accountsError}</Text> : null}
-        {refreshError ? <Text style={styles.storageError}>{refreshError}</Text> : null}
-        {account && planHeld && !staticBundle ? (
-          <Card>
-            <SectionTitle>Plan held</SectionTitle>
-            <Text style={textStyles.body}>
-              {account.generation?.status === 'failed'
-                ? account.generation.message
-                : 'No verified plan has been returned by the server.'}
-            </Text>
-            {account.generation?.status === 'failed'
-              ? account.generation.flags?.map((flag, index) => (
-                <Text key={`${index}-${flag}`} style={textStyles.muted}>• {flag}</Text>
-              )) : null}
-            <Text style={textStyles.muted}>Pull down to check the plan status again.</Text>
-          </Card>
-        ) : null}
         {children}
       </ScrollView>
     </SafeAreaView>
@@ -153,25 +152,45 @@ export function PlanHeld({
   bundle,
   children,
 }: PropsWithChildren<{ bundle: PatientBundle }>) {
+  const { currentPatientId, accounts, patientLanguages } = useSession();
   if (bundle.review.verified) return null;
   const flags = bundle.review.flags;
+  const account = accounts.find((patient) => patient.dataId === currentPatientId);
+  const selectedLanguage = currentPatientId
+    ? patientLanguages[currentPatientId] ?? account?.language ?? bundle.language
+    : bundle.language;
+  const isTe = selectedLanguage === 'te';
 
   return (
-    <PatientScreen title="Plan held" subtitle="Not shown until the server returns a verified plan">
+    <PatientScreen
+      title={isTe ? 'ప్రణాళిక నిలిపివేయబడింది' : 'Plan held'}
+      subtitle={
+        isTe
+          ? 'సర్వర్ నిర్ధారించిన ప్రణాళికను పంపే వరకు ఇది చూపించబడదు'
+          : 'Not shown until the server returns a verified plan'
+      }
+    >
       <View style={styles.holdBand}>
         <View style={styles.holdHead}>
           <HoldMark />
-          <Text style={styles.holdLabel}>Held by the server</Text>
+          <Text style={styles.holdLabel}>
+            {isTe ? 'సర్వర్ వద్ద నిలిపివేయబడింది' : 'Held by the server'}
+          </Text>
         </View>
-        <Text style={styles.holdHeadline}>This plan is not available yet.</Text>
+        <Text style={styles.holdHeadline}>
+          {isTe ? 'ఈ ప్రణాళిక ఇంకా అందుబాటులో లేదు.' : 'This plan is not available yet.'}
+        </Text>
         <Text style={textStyles.body}>
-          The plan, timetable, fridge sheet, and read-aloud stay hidden until the server returns a
-          verified plan. Pull down to check the plan status again.
+          {isTe
+            ? 'సర్వర్ నిర్ధారించిన ప్రణాళికను పంపే వరకు సంరక్షణ ప్రణాళిక, మందుల సమయాలు, ఫ్రిజ్ షీట్ మరియు వాయిస్ నిలిపివేయబడతాయి. మళ్లీ తనిఖీ చేయడానికి రిఫ్రెష్ చేయండి.'
+            : 'The plan, timetable, fridge sheet, and read-aloud stay hidden until the server returns a verified plan. Pull down or tap Refresh to check the plan status again.'}
         </Text>
       </View>
       {flags.length ? (
         <Card>
-          <SectionTitle>Why it is held</SectionTitle>
+          <SectionTitle>
+            {isTe ? 'ఎందుకు నిలిపివేయబడింది' : 'Why it is held'}
+          </SectionTitle>
           {flags.map((flag, index) => (
             <View key={`${index}-${flag}`} style={styles.flagRow}>
               <Text style={styles.flagNumber}>{String(index + 1).padStart(2, '0')}</Text>
@@ -271,14 +290,44 @@ const styles = StyleSheet.create({
     fontSize: sizes.small,
     lineHeight: 19,
   },
+  controlsRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    gap: space.x3,
+    marginTop: space.x3,
+    flexWrap: 'wrap',
+  },
   languageToggle: {
     flexDirection: 'row',
     alignSelf: 'flex-start',
-    marginTop: space.x3,
     borderWidth: 1,
     borderColor: colors.ruleStrong,
     borderRadius: 2,
     overflow: 'hidden',
+  },
+  refreshButton: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: space.x2,
+    paddingHorizontal: space.x3,
+    paddingVertical: space.x2,
+    borderWidth: 1,
+    borderColor: colors.ruleStrong,
+    borderRadius: 2,
+    backgroundColor: colors.surface,
+  },
+  refreshButtonPressed: {
+    backgroundColor: colors.accentSoft,
+  },
+  refreshButtonBusy: {
+    opacity: 0.7,
+  },
+  refreshText: {
+    color: colors.accent,
+    fontFamily: fonts.sans,
+    fontSize: sizes.small,
+    fontWeight: '600',
   },
   languageOption: {
     minWidth: 84,

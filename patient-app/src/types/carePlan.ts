@@ -1,8 +1,12 @@
-import type { PatientDataId, PatientLanguage } from '@/demoAccounts';
+import type { PatientDataId, PatientLanguage } from '../demoAccounts';
 
 export interface QuotedText {
   text: string;
   source_quote: string;
+}
+
+export interface WarningItem extends QuotedText {
+  diagnostic?: boolean;
 }
 
 export interface Medication {
@@ -20,6 +24,7 @@ export interface Medication {
 export interface FollowUp {
   instruction: string;
   when: string | null;
+  bring?: string[];
   source_quote: string;
 }
 
@@ -46,6 +51,34 @@ export interface FridgeSheetData {
   continuePreviousMedications: boolean;
 }
 
+/**
+ * Optional structured care-plan payload expected when the backend extends
+ * GET /api/patients to include structured CarePlan fields alongside prose.
+ */
+export interface BackendCarePlan {
+  diagnosis_summary?: QuotedText;
+  diagnosisSummary?: QuotedText;
+  medications?: Medication[];
+  warnings?: WarningItem[];
+  follow_ups?: FollowUp[];
+  followUps?: FollowUp[];
+  lifestyle_advice?: QuotedText[];
+  lifestyleAdvice?: QuotedText[];
+  activity?: (QuotedText | string)[];
+  instructions?: QuotedText[];
+  condition_on_discharge?: QuotedText[];
+  conditionOnDischarge?: QuotedText[];
+  diet?: (QuotedText | string)[];
+  stop_medicines?: QuotedText[];
+  stopMedicines?: QuotedText[];
+  wound_care?: (QuotedText | string)[];
+  woundCare?: (QuotedText | string)[];
+  other_advice?: (QuotedText | string)[];
+  otherAdvice?: (QuotedText | string)[];
+  continue_previous_medications?: boolean;
+  continuePreviousMedications?: boolean;
+}
+
 export interface PatientBundle {
   id: PatientDataId;
   language: PatientLanguage;
@@ -57,14 +90,18 @@ export interface PatientBundle {
   };
   diagnosisSummary: QuotedText;
   medications: Medication[];
-  warnings: QuotedText[];
+  warnings: WarningItem[];
   followUps: FollowUp[];
   lifestyleAdvice: QuotedText[];
+  activity?: QuotedText[];
   instructions: QuotedText[];
   diet: QuotedText[];
   stopMedicines: QuotedText[];
   woundCare: QuotedText[];
+  otherAdvice?: QuotedText[];
+  conditionOnDischarge?: QuotedText[];
   continuePreviousMedications: boolean;
+  hasStructuredCarePlan?: boolean;
   patientText: string;
   patientTextEn?: string;
   patientTextTe?: string;

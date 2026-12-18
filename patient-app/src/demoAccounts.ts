@@ -1,4 +1,4 @@
-import type { TimetableEntry } from './types/carePlan';
+import type { BackendCarePlan, TimetableEntry } from './types/carePlan';
 
 export type BundledPatientDataId = 'patient-a' | 'patient-b';
 export type PatientDataId = BundledPatientDataId | `patient-created-${string}`;
@@ -6,7 +6,14 @@ export type PatientLanguage = 'en' | 'te';
 export type DemoRole = 'patient';
 
 export type PlanGeneration =
-  | { status: 'ready'; english: string; telugu: string; timetable: TimetableEntry[]; pdf: string }
+  | {
+      status: 'ready';
+      english: string;
+      telugu: string;
+      timetable: TimetableEntry[];
+      pdf: string;
+      carePlan?: BackendCarePlan;
+    }
   | { status: 'failed'; message: string; flags?: string[] };
 
 export interface DemoAccount {
@@ -66,6 +73,10 @@ function isTimetableEntry(item: unknown): item is TimetableEntry {
   );
 }
 
+function isBackendCarePlan(value: unknown): value is BackendCarePlan {
+  return isRecord(value) && !Array.isArray(value);
+}
+
 function isPlanGeneration(value: unknown): value is PlanGeneration {
   if (!isRecord(value)) return false;
   if (value.status === 'failed') {
@@ -82,7 +93,8 @@ function isPlanGeneration(value: unknown): value is PlanGeneration {
     Array.isArray(value.timetable) &&
     value.timetable.every(isTimetableEntry) &&
     typeof value.pdf === 'string' &&
-    /^data:application\/pdf;base64,JVBER[A-Za-z0-9+/=]+$/.test(value.pdf);
+    /^data:application\/pdf;base64,JVBER[A-Za-z0-9+/=]+$/.test(value.pdf) &&
+    (value.carePlan === undefined || value.carePlan === null || isBackendCarePlan(value.carePlan));
 }
 
 function isPatientDataId(value: unknown): value is PatientDataId {
