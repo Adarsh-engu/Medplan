@@ -262,3 +262,38 @@ test('duplicate medicine names produce distinct keys and preserve partition memb
   assert.equal(partitioned.inferred[0].index, 0);
   assert.equal(partitioned.inferred[1].index, 1);
 });
+
+test('backend timingSource provenance separates explicit_clock from inferred and as_needed', () => {
+  const clockEntry = classifyTimetableEntry(
+    {
+      medicine: 'Insulin',
+      dose: '10 units',
+      frequency: 'at 8:00 AM and 8:00 PM',
+      duration: '14 days',
+      slots: null,
+      explicitTimes: ['08:00', '20:00'],
+      timingSource: 'explicit_clock',
+      startDate: '2026-12-18',
+      endDate: '2026-12-31',
+    },
+    0,
+  );
+  assert.equal(clockEntry.category, 'explicit');
+  assert.deepEqual(clockEntry.explicitTimes, ['08:00', '20:00']);
+
+  const inferredBackend = classifyTimetableEntry(
+    {
+      medicine: 'Metformin',
+      dose: '500 mg',
+      frequency: 'twice a day',
+      duration: '14 days',
+      slots: { morning: '500 mg', afternoon: '', night: '500 mg', asNeeded: '' },
+      explicitTimes: [],
+      timingSource: 'inferred',
+    },
+    1,
+  );
+  assert.equal(inferredBackend.category, 'inferred');
+  assert.deepEqual(inferredBackend.fixedSlotKeys, []);
+  assert.deepEqual(inferredBackend.explicitTimes, []);
+});

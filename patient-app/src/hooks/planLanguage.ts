@@ -14,6 +14,7 @@ function englishPlanFromFields(bundle: PatientBundle) {
         medicine.dose,
         medicine.route,
         medicine.frequency,
+        medicine.explicit_times?.length ? `at ${medicine.explicit_times.join(', ')}` : null,
         medicine.with_food === true
           ? 'with food'
           : medicine.with_food === false
@@ -32,7 +33,15 @@ function englishPlanFromFields(bundle: PatientBundle) {
 
   if (bundle.stopMedicines.length) {
     sections.push('\nMedicines to stop');
-    sections.push(...bundle.stopMedicines.map((item) => `- ${item.source_quote}`));
+    sections.push(...bundle.stopMedicines.map((item) => `- ${item.text || item.source_quote}`));
+  }
+  if (bundle.allergies?.length) {
+    sections.push('\nAllergies');
+    sections.push(...bundle.allergies.map((item) => `- ${item.text}`));
+  }
+  if (bundle.restrictions?.length) {
+    sections.push('\nRestrictions');
+    sections.push(...bundle.restrictions.map((item) => `- ${item.text}`));
   }
   if (bundle.continuePreviousMedications) {
     sections.push('\nContinue previous medicines');

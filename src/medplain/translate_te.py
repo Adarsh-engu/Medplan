@@ -574,6 +574,10 @@ def translate_plan_items(
         translate_item("condition_on_discharge", condition.source_quote, index)
     for index, stopped_medicine in enumerate(plan.stop_medicines):
         translate_item("stop_medicine", stopped_medicine.source_quote, index)
+    for index, allergy in enumerate(plan.allergies):
+        translate_item("allergy", allergy.source_quote, index)
+    for index, restriction in enumerate(plan.restrictions):
+        translate_item("restriction", restriction.source_quote, index)
 
     jobs_by_source: dict[str, list[_TranslationJob]] = {}
     for job in jobs:

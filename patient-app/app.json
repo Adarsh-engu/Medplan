@@ -33,6 +33,13 @@
           "resizeMode": "contain",
           "backgroundColor": "#ffffff"
         }
+      ],
+      [
+        "expo-notifications",
+        {
+          "defaultChannel": "medplan-reminders",
+          "enableRemoteNotifications": false
+        }
       ]
     ],
     "experiments": {

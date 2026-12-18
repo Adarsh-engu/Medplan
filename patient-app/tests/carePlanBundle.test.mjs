@@ -97,6 +97,8 @@ test('structured carePlan fields are preserved when returned on a ready server a
           },
         ],
         other_advice: [{ text: 'Store medicines away from heat.', source_quote: 'Store medicines away from heat.' }],
+        allergies: [{ text: 'Penicillin rash.' }],
+        restrictions: [{ text: 'No driving for 1 week.' }],
         condition_on_discharge: [{ text: 'Stable and walking.', source_quote: 'Stable and walking.' }],
       },
     },
@@ -121,6 +123,8 @@ test('structured carePlan fields are preserved when returned on a ready server a
   assert.deepEqual(bundle.woundCare.map((w) => w.text), ['Keep dressing dry.']);
   assert.deepEqual(bundle.followUps[0].bring, ['blood sugar log', 'medication list']);
   assert.deepEqual(bundle.otherAdvice?.map((o) => o.text), ['Store medicines away from heat.']);
+  assert.deepEqual(bundle.allergies?.map((a) => a.text), ['Penicillin rash.']);
+  assert.deepEqual(bundle.restrictions?.map((r) => r.text), ['No driving for 1 week.']);
   assert.deepEqual(bundle.conditionOnDischarge?.map((c) => c.text), ['Stable and walking.']);
 });
 

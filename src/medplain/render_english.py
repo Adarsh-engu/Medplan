@@ -74,6 +74,14 @@ def render_english(
         sections.append("\nMedicines to stop")
         sections.extend(_stop_medicine_line(item.source_quote) for item in plan.stop_medicines)
 
+    if plan.allergies:
+        sections.append("\nAllergies")
+        sections.extend(f"- {_sentence(item.text)}" for item in plan.allergies)
+
+    if plan.restrictions:
+        sections.append("\nRestrictions")
+        sections.extend(f"- {_sentence(item.text)}" for item in plan.restrictions)
+
     if plan.continue_previous_medications:
         sections.append("\nContinue previous medicines")
         sections.append("- Continue the medicines you were already taking as before.")

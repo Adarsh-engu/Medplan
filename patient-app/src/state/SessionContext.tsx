@@ -10,7 +10,8 @@ import {
   type PropsWithChildren,
 } from 'react';
 
-import { refreshAccountsState } from '@/carePlanBundle';
+import { refreshAccountsState, resolvePatientBundleForAccount } from '@/carePlanBundle';
+import { resolvePatientBundle } from '@/data/plans';
 import {
   BUNDLED_PATIENT_ACCOUNTS,
   fetchPatientAccounts,
@@ -19,8 +20,14 @@ import {
   type PatientDataId,
   type PatientLanguage,
 } from '@/demoAccounts';
+import type { ReconcileOutcome } from '@/notificationPlanner';
+import {
+  cancelDeviceNotifications,
+  syncPatientNotifications,
+} from '@/notificationService';
 
 const LANGUAGE_KEY_PREFIX = '@patient-app/language:';
+const NOTIFICATION_OPT_IN_PREFIX = '@patient-app/notifications:opt-in:';
 
 interface SessionValue {
   currentUser: DemoAccount | null;
@@ -34,6 +41,11 @@ interface SessionValue {
   signOut: () => void;
   patientLanguages: Partial<Record<PatientDataId, PatientLanguage>>;
   setPatientLanguage: (id: PatientDataId, language: PatientLanguage) => void;
+  notificationOptIns: Partial<Record<PatientDataId, boolean>>;
+  notificationOutcome: ReconcileOutcome | null;
+  notificationBusy: boolean;
+  notificationError: string | null;
+  setPatientNotificationsEnabled: (id: PatientDataId, enabled: boolean) => Promise<void>;
   localDataLoaded: boolean;
   storageError: string | null;
 }
@@ -64,6 +76,12 @@ export function SessionProvider({ children }: PropsWithChildren) {
   const [patientLanguages, setPatientLanguages] = useState<
     Partial<Record<PatientDataId, PatientLanguage>>
   >({});
+  const [notificationOptIns, setNotificationOptIns] = useState<
+    Partial<Record<PatientDataId, boolean>>
+  >({});
+  const [notificationOutcome, setNotificationOutcome] = useState<ReconcileOutcome | null>(null);
+  const [notificationBusy, setNotificationBusy] = useState(false);
+  const [notificationError, setNotificationError] = useState<string | null>(null);
   const [localDataLoaded, setLocalDataLoaded] = useState(false);
   const [storageError, setStorageError] = useState<string | null>(null);
   const accountRequest = useRef<Promise<void> | null>(null);
@@ -86,26 +104,37 @@ export function SessionProvider({ children }: PropsWithChildren) {
       try {
         const allKeys = await AsyncStorage.getAllKeys();
         const languageKeys = allKeys.filter((key) => key.startsWith(LANGUAGE_KEY_PREFIX));
-        const savedLanguages = languageKeys.length
-          ? await AsyncStorage.multiGet(languageKeys)
-          : [];
+        const notificationKeys = allKeys.filter((key) =>
+          key.startsWith(NOTIFICATION_OPT_IN_PREFIX),
+        );
+        const targetKeys = [...languageKeys, ...notificationKeys];
+        const savedEntries = targetKeys.length ? await AsyncStorage.multiGet(targetKeys) : [];
         const loadedLanguages: Partial<Record<PatientDataId, PatientLanguage>> = {};
+        const loadedOptIns: Partial<Record<PatientDataId, boolean>> = {};
         const errors: string[] = [];
 
-        for (const [key, language] of savedLanguages) {
-          if (language === null) continue;
-          const idText = key.slice(LANGUAGE_KEY_PREFIX.length);
-          if (!isPatientDataId(idText)) {
-            errors.push(`Unexpected language preference key: ${key}`);
-          } else if (language !== 'en' && language !== 'te') {
-            errors.push(`Invalid language preference for ${idText}.`);
-          } else {
-            loadedLanguages[idText] = language;
+        for (const [key, value] of savedEntries) {
+          if (value === null) continue;
+          if (key.startsWith(LANGUAGE_KEY_PREFIX)) {
+            const idText = key.slice(LANGUAGE_KEY_PREFIX.length);
+            if (!isPatientDataId(idText)) {
+              errors.push(`Unexpected language preference key: ${key}`);
+            } else if (value !== 'en' && value !== 'te') {
+              errors.push(`Invalid language preference for ${idText}.`);
+            } else {
+              loadedLanguages[idText] = value;
+            }
+          } else if (key.startsWith(NOTIFICATION_OPT_IN_PREFIX)) {
+            const idText = key.slice(NOTIFICATION_OPT_IN_PREFIX.length);
+            if (isPatientDataId(idText)) {
+              loadedOptIns[idText] = value === 'true';
+            }
           }
         }
 
         if (active) {
           setPatientLanguages(loadedLanguages);
+          setNotificationOptIns(loadedOptIns);
           setStorageError(errors.length ? errors.join('; ') : null);
         }
       } catch (error) {
@@ -157,7 +186,102 @@ export function SessionProvider({ children }: PropsWithChildren) {
   const signOut = useCallback(() => {
     setCurrentUser(null);
     setCurrentPatientId(null);
+    setNotificationOutcome(null);
+    setNotificationError(null);
+    void cancelDeviceNotifications().catch(() => undefined);
   }, []);
+
+  useEffect(() => {
+    if (!localDataLoaded) return;
+    let active = true;
+
+    if (!currentPatientId) {
+      void cancelDeviceNotifications()
+        .then(() => {
+          if (active) {
+            setNotificationOutcome(null);
+            setNotificationError(null);
+          }
+        })
+        .catch(() => undefined);
+      return () => {
+        active = false;
+      };
+    }
+
+    const bundle = resolvePatientBundleForAccount(
+      currentPatientId,
+      accounts,
+      resolvePatientBundle(currentPatientId),
+    );
+    const language =
+      patientLanguages[currentPatientId] ??
+      accounts.find((account) => account.dataId === currentPatientId)?.language ??
+      bundle?.language ??
+      'en';
+    const optedIn = Boolean(notificationOptIns[currentPatientId]);
+
+    void syncPatientNotifications({
+      bundle,
+      language,
+      optedIn,
+      requestPermissionIfNeeded: false,
+    })
+      .then((outcome) => {
+        if (active) {
+          setNotificationOutcome(outcome);
+          setNotificationError(null);
+        }
+      })
+      .catch((error: unknown) => {
+        if (active) {
+          setNotificationError(errorMessage(error));
+        }
+      });
+
+    return () => {
+      active = false;
+    };
+  }, [accounts, currentPatientId, localDataLoaded, notificationOptIns, patientLanguages]);
+
+  const setPatientNotificationsEnabled = useCallback(
+    async (id: PatientDataId, enabled: boolean) => {
+      setNotificationBusy(true);
+      setNotificationError(null);
+      try {
+        const bundle = resolvePatientBundleForAccount(
+          id,
+          accountsRef.current,
+          resolvePatientBundle(id),
+        );
+        const language =
+          patientLanguages[id] ??
+          accountsRef.current.find((account) => account.dataId === id)?.language ??
+          bundle?.language ??
+          'en';
+
+        const outcome = await syncPatientNotifications({
+          bundle,
+          language,
+          optedIn: enabled,
+          requestPermissionIfNeeded: enabled,
+        });
+        const persistedValue =
+          enabled && outcome.status !== 'permission_denied';
+        setNotificationOptIns((previous) => ({ ...previous, [id]: persistedValue }));
+        setNotificationOutcome(outcome);
+        await AsyncStorage.setItem(
+          `${NOTIFICATION_OPT_IN_PREFIX}${id}`,
+          persistedValue ? 'true' : 'false',
+        );
+      } catch (error) {
+        setNotificationError(errorMessage(error));
+      } finally {
+        setNotificationBusy(false);
+      }
+    },
+    [patientLanguages],
+  );
 
   const setPatientLanguage = useCallback(
     (id: PatientDataId, language: PatientLanguage) => {
@@ -186,6 +310,11 @@ export function SessionProvider({ children }: PropsWithChildren) {
       signOut,
       patientLanguages,
       setPatientLanguage,
+      notificationOptIns,
+      notificationOutcome,
+      notificationBusy,
+      notificationError,
+      setPatientNotificationsEnabled,
       localDataLoaded,
       storageError,
     }),
@@ -197,9 +326,14 @@ export function SessionProvider({ children }: PropsWithChildren) {
       currentPatientId,
       currentUser,
       localDataLoaded,
+      notificationBusy,
+      notificationError,
+      notificationOptIns,
+      notificationOutcome,
       patientLanguages,
       refreshAccounts,
       setPatientLanguage,
+      setPatientNotificationsEnabled,
       signIn,
       signOut,
       storageError,

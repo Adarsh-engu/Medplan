@@ -21,6 +21,11 @@ from pydantic import (
 from medplain.organizer_data import DrugReferenceEntry, load_drug_reference
 from medplain.safety import SAFETY_CUE
 from medplain.schema import CarePlan
+from medplain.timing import (
+    extract_clock_schedule_phrase,
+    extract_explicit_clock_times,
+    is_as_needed_frequency,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -111,6 +116,7 @@ class _MedicationExtraction(_SegmentedItem):
     route: str | None = None
     with_food: bool | None = None
     plain_language_purpose: str | None = None
+    explicit_times: list[str] = Field(default_factory=list)
 
     @field_validator("source_ids")
     @classmethod
@@ -195,6 +201,20 @@ class _MedicationExtraction(_SegmentedItem):
                 "field 'with_food': resolved quote does not mention food, meals, or empty stomach; "
                 "use null"
             )
+        source_times = (
+            ()
+            if is_as_needed_frequency(self.frequency)
+            else extract_explicit_clock_times(quote)
+        )
+        if not self.explicit_times:
+            self.explicit_times = list(source_times)
+        else:
+            invalid_times = [item for item in self.explicit_times if item not in source_times]
+            if invalid_times:
+                raise ValueError(
+                    f"field 'explicit_times': {', '.join(invalid_times)} not explicitly stated in "
+                    f"segment {self.source_ids[0]}"
+                )
         return self
 
 
@@ -223,6 +243,8 @@ class _CarePlanExtraction(BaseModel):
     stop_medicines: list[_QuotedTextExtraction]
     wound_care: list[_QuotedTextExtraction]
     other_advice: list[_QuotedTextExtraction]
+    allergies: list[_QuotedTextExtraction] = Field(default_factory=list)
+    restrictions: list[_QuotedTextExtraction] = Field(default_factory=list)
     continue_previous_medications: bool
 
 
@@ -269,6 +291,14 @@ _LABELLED_SECTION_PATTERNS = {
         r"DRESSING(?:\s+CARE|\s+INSTRUCTIONS)?|"
         r"SUTURE(?:\s+CARE|\s+INSTRUCTIONS)?|"
         r"STITCH(?:\s+CARE|\s+INSTRUCTIONS)?)\s*(?::\s*|-\s*|$)",
+        re.I,
+    ),
+    "allergies": re.compile(
+        r"^\s*(?:(?:DRUG|KNOWN|MEDICATION)\s+)?ALLERG(?:Y|IES)\s*(?::\s*|-\s*|$)",
+        re.I,
+    ),
+    "restrictions": re.compile(
+        r"^\s*(?:PRECAUTIONS\s+AND\s+)?RESTRICTIONS\s*(?::\s*|-\s*|$)",
         re.I,
     ),
 }
@@ -334,6 +364,7 @@ _SECTION_LABEL_WORDS = (
     "admission",
     "activity",
     "advice",
+    "allerg",
     "condition",
     "diagnosis",
     "diet",
@@ -343,6 +374,7 @@ _SECTION_LABEL_WORDS = (
     "hospital",
     "investigation",
     "procedure",
+    "restriction",
     "review",
     "summary",
     "warning",
@@ -359,6 +391,8 @@ _SECTION_LABEL_TO_CATEGORY = {
     "stop_medicines": "stop_medicines",
     "condition": "condition_on_discharge",
     "wound_care": "wound_care",
+    "allergies": "allergies",
+    "restrictions": "restrictions",
 }
 _INLINE_CARE_SECTION_HEADING = re.compile(
     r"(?:^|(?<=[-:]))\s*"
@@ -1308,6 +1342,8 @@ def _parse_medication_frequency(segment_text: str) -> str | None:
         base_frequency = "every four to six hours"
     if base_frequency is None and re.search(r"\bone\s+to\s+two\b", segment_text, re.I):
         base_frequency = "one to two"
+    if base_frequency is None:
+        base_frequency = extract_clock_schedule_phrase(segment_text)
     is_as_needed = bool(re.search(r"\b(?:p\.?\s*r\.?\s*n\.?|sos|as needed)\b", segment_text, re.I))
     if base_frequency is None and is_as_needed:
         return "as needed"
@@ -1341,6 +1377,7 @@ class MedicationSource:
     duration_text: str | None = None
     route: str | None = None
     plain_language_purpose: str | None = None
+    explicit_times: tuple[str, ...] = ()
 
 
 @dataclass(frozen=True)
@@ -1414,6 +1451,7 @@ def parse_medication_segment(
         duration_text,
         route,
         reference.plain_language_purpose if reference else None,
+        () if is_as_needed_frequency(frequency) else extract_explicit_clock_times(text),
     )
 
 
@@ -1467,6 +1505,7 @@ def scan_medication_lines(
                 elif not has_drug_evidence:
                     reject(segment, name, "missing_drug_evidence")
                 else:
+                    med_frequency = _parse_medication_frequency(text)
                     medications.append(
                         MedicationSource(
                             segment,
@@ -1476,7 +1515,7 @@ def scan_medication_lines(
                                 medication_name=name,
                                 drug_reference=reference,
                             ),
-                            _parse_medication_frequency(text),
+                            med_frequency,
                             None,
                             None,
                             route=_MEDICATION_ROUTE.search(text).group(0)
@@ -1487,6 +1526,9 @@ def scan_medication_lines(
                                 if matched_reference
                                 else None
                             ),
+                            explicit_times=()
+                            if is_as_needed_frequency(med_frequency)
+                            else extract_explicit_clock_times(text),
                         )
                     )
             continue
@@ -1863,6 +1905,8 @@ def _used_segment_ids(extraction: _CarePlanExtraction) -> set[str]:
         *extraction.stop_medicines,
         *extraction.wound_care,
         *extraction.other_advice,
+        *extraction.allergies,
+        *extraction.restrictions,
     ]
     return {segment_id for item in items for segment_id in item.source_ids}
 
@@ -1887,6 +1931,7 @@ def _medication_extraction(
             "route": parsed.route,
             "with_food": parsed.with_food,
             "plain_language_purpose": parsed.plain_language_purpose,
+            "explicit_times": list(parsed.explicit_times),
         },
         context={
             "segments": segments,
@@ -2223,6 +2268,8 @@ def extract_care_plan(
         "condition_on_discharge": [],
         "wound_care": [],
         "other_advice": [],
+        "allergies": [],
+        "restrictions": [],
     }
     for section in _labelled_section_bodies(segments):
         if section.category == "stop_medicines":
@@ -2282,10 +2329,10 @@ def extract_care_plan(
                         )
                     )
             continue
-        if section.category == "wound_care":
+        if section.category in {"wound_care", "allergies", "restrictions"}:
             for body_segment in section.segments:
                 quote = source_text[body_segment.start : body_segment.end]
-                section_extractions["wound_care"].append(
+                section_extractions[section.category].append(
                     _QuotedTextExtraction.model_validate(
                         {
                             "source_ids": [body_segment.id],
@@ -2407,6 +2454,8 @@ def extract_care_plan(
             ],
             "wound_care": [item.model_dump() for item in section_extractions["wound_care"]],
             "other_advice": [item.model_dump() for item in section_extractions["other_advice"]],
+            "allergies": [item.model_dump() for item in section_extractions["allergies"]],
+            "restrictions": [item.model_dump() for item in section_extractions["restrictions"]],
             "continue_previous_medications": _continues_previous_medicines(source_text),
         },
         context={

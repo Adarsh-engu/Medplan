@@ -1,4 +1,4 @@
-import type { TimetableEntry } from './types/carePlan';
+import type { TimingSource, TimetableEntry } from './types/carePlan';
 
 export type FixedSlotKey = 'morning' | 'afternoon' | 'night';
 export type TimetableCategory = 'explicit' | 'inferred' | 'as_needed' | 'unmapped';
@@ -17,6 +17,8 @@ export interface ClassifiedTimetableEntry {
   category: TimetableCategory;
   slots: NormalizedSlots;
   fixedSlotKeys: FixedSlotKey[];
+  explicitTimes: string[];
+  timingSource?: TimingSource;
 }
 
 export interface PartitionedTimetable {
@@ -70,14 +72,6 @@ export function timetableEntryKey(entry: TimetableEntry, index: number): string 
   return `${index}-${entry.medicine}-${entry.frequency}`;
 }
 
-/**
- * Classify a timetable entry safely without inventing clock times or endorsing
- * backend-inferred OD/BD/TDS period slots as doctor-ordered timings.
- *
- * Backend dependency: the current `/api/patients` contract does not provide a
- * `timingSource` ('explicit' | 'inferred') provenance field on `TimetableEntry`,
- * so explicit vs. generic daily frequency is derived solely from `frequency`.
- */
 export function classifyTimetableEntry(
   entry: TimetableEntry,
   index: number,
@@ -85,9 +79,13 @@ export function classifyTimetableEntry(
   const slots = normalizeSlots(entry.slots);
   const frequency = cleanText(entry.frequency);
   const key = timetableEntryKey(entry, index);
+  const explicitTimes = Array.isArray(entry.explicitTimes)
+    ? entry.explicitTimes.filter((time): time is string => /^\d{2}:\d{2}$/.test(time))
+    : [];
+  const timingSource = entry.timingSource;
 
   // SOS/PRN always takes precedence so an as-needed medicine is never shown as fixed scheduled.
-  if (AS_NEEDED_PATTERN.test(frequency) || Boolean(slots.asNeeded)) {
+  if (timingSource === 'as_needed' || AS_NEEDED_PATTERN.test(frequency) || Boolean(slots.asNeeded)) {
     return {
       index,
       key,
@@ -95,6 +93,8 @@ export function classifyTimetableEntry(
       category: 'as_needed',
       slots,
       fixedSlotKeys: [],
+      explicitTimes: [],
+      timingSource: 'as_needed',
     };
   }
 
@@ -106,12 +106,27 @@ export function classifyTimetableEntry(
       category: 'unmapped',
       slots,
       fixedSlotKeys: [],
+      explicitTimes: [],
+      timingSource: 'unmapped',
     };
   }
 
   const fixedSlotKeys = FIXED_COLUMNS.filter((slotKey) => Boolean(slots[slotKey]));
 
-  if (EXPLICIT_TIME_CUE_PATTERN.test(frequency)) {
+  if (timingSource === 'explicit_clock' || explicitTimes.length > 0) {
+    return {
+      index,
+      key,
+      entry,
+      category: 'explicit',
+      slots,
+      fixedSlotKeys,
+      explicitTimes,
+      timingSource: 'explicit_clock',
+    };
+  }
+
+  if (timingSource === 'explicit_period' || EXPLICIT_TIME_CUE_PATTERN.test(frequency)) {
     if (fixedSlotKeys.length === 0) {
       return {
         index,
@@ -120,6 +135,8 @@ export function classifyTimetableEntry(
         category: 'unmapped',
         slots,
         fixedSlotKeys: [],
+        explicitTimes: [],
+        timingSource: 'unmapped',
       };
     }
     return {
@@ -129,10 +146,12 @@ export function classifyTimetableEntry(
       category: 'explicit',
       slots,
       fixedSlotKeys,
+      explicitTimes: [],
+      timingSource: 'explicit_period',
     };
   }
 
-  if (INFERRED_FREQUENCY_PATTERN.test(frequency)) {
+  if (timingSource === 'inferred' || INFERRED_FREQUENCY_PATTERN.test(frequency)) {
     // Do not expose backend-inferred Morning/Afternoon/Night slots for OD/BD/TDS.
     return {
       index,
@@ -141,6 +160,8 @@ export function classifyTimetableEntry(
       category: 'inferred',
       slots,
       fixedSlotKeys: [],
+      explicitTimes: [],
+      timingSource: 'inferred',
     };
   }
 
@@ -151,6 +172,8 @@ export function classifyTimetableEntry(
     category: 'unmapped',
     slots,
     fixedSlotKeys: [],
+    explicitTimes: [],
+    timingSource: 'unmapped',
   };
 }
 

@@ -9,6 +9,13 @@ export interface WarningItem extends QuotedText {
   diagnostic?: boolean;
 }
 
+export type TimingSource =
+  | 'explicit_clock'
+  | 'explicit_period'
+  | 'inferred'
+  | 'as_needed'
+  | 'unmapped';
+
 export interface Medication {
   name: string;
   dose: string | null;
@@ -19,6 +26,10 @@ export interface Medication {
   with_food: boolean | null;
   source_quote: string;
   plain_language_purpose?: string | null;
+  explicit_times?: string[];
+  timing_source?: TimingSource;
+  start_date?: string | null;
+  end_date?: string | null;
 }
 
 export interface FollowUp {
@@ -39,6 +50,10 @@ export interface TimetableEntry {
     night: string;
     asNeeded: string;
   } | null;
+  explicitTimes?: string[];
+  timingSource?: TimingSource;
+  startDate?: string | null;
+  endDate?: string | null;
 }
 
 export interface FridgeSheetData {
@@ -75,8 +90,12 @@ export interface BackendCarePlan {
   woundCare?: (QuotedText | string)[];
   other_advice?: (QuotedText | string)[];
   otherAdvice?: (QuotedText | string)[];
+  allergies?: (QuotedText | string)[];
+  restrictions?: (QuotedText | string)[];
   continue_previous_medications?: boolean;
   continuePreviousMedications?: boolean;
+  plan_issued_date?: string | null;
+  planIssuedDate?: string | null;
 }
 
 export interface PatientBundle {
@@ -99,9 +118,12 @@ export interface PatientBundle {
   stopMedicines: QuotedText[];
   woundCare: QuotedText[];
   otherAdvice?: QuotedText[];
+  allergies?: QuotedText[];
+  restrictions?: QuotedText[];
   conditionOnDischarge?: QuotedText[];
   continuePreviousMedications: boolean;
   hasStructuredCarePlan?: boolean;
+  planIssuedDate?: string | null;
   patientText: string;
   patientTextEn?: string;
   patientTextTe?: string;

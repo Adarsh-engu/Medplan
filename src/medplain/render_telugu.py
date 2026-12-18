@@ -138,6 +138,18 @@ def render_telugu(
                 source_line = _clean_line(item.source_quote)
                 sections.append(f"- {stopped} మందును ఆపండి. ({source_line})")
 
+    if plan.allergies:
+        sections.append("\nఅలెర్జీలు")
+        for index, item in enumerate(plan.allergies):
+            translation = _get_translation(translations, "allergy", index)
+            sections.append(_free_text_line(item.source_quote, translation))
+
+    if plan.restrictions:
+        sections.append("\nనియంత్రణలు")
+        for index, item in enumerate(plan.restrictions):
+            translation = _get_translation(translations, "restriction", index)
+            sections.append(_free_text_line(item.source_quote, translation))
+
     if plan.continue_previous_medications:
         sections.append("\nమునుపటి మందులు")
         sections.append("- ఇప్పటికే వాడుతున్న మందులను మునుపటిలాగే కొనసాగించండి.")

@@ -22,7 +22,7 @@ import secrets
 import threading
 import uuid
 from dataclasses import dataclass, field
-from datetime import datetime
+from datetime import date, datetime, timezone
 from pathlib import Path
 from typing import Any, Literal, Sequence
 
@@ -49,9 +49,12 @@ from medplain.fridge_sheet import (
 from medplain.model import create_model_client
 from medplain.paths import repo_root
 from medplain.planner import NeedsReview, extract_care_plan
+from medplain.provenance import apply_plan_correction, build_plan_provenance
+from medplain.readability import assess_english_readability, assess_telugu_readability
 from medplain.render_english import render_english
 from medplain.render_telugu import render_telugu
 from medplain.schema import CarePlan
+from medplain.timing import serialize_patient_care_plan
 from medplain.translate_te import translate_plan_items, translation_review_reasons
 
 MAX_UPLOAD_BYTES = 200_000
@@ -124,11 +127,31 @@ class TimetableSlots(BaseModel):
 
 
 class TimetableEntry(BaseModel):
+    model_config = ConfigDict(populate_by_name=True)
+
     medicine: str
     dose: str
     frequency: str
     duration: str
     slots: TimetableSlots | None
+    explicit_times: list[str] | None = Field(
+        default=None, alias="explicitTimes", serialization_alias="explicitTimes"
+    )
+    timing_source: Literal[
+        "explicit_clock",
+        "explicit_period",
+        "inferred",
+        "as_needed",
+        "unmapped",
+    ] | None = Field(
+        default=None, alias="timingSource", serialization_alias="timingSource"
+    )
+    start_date: str | None = Field(
+        default=None, alias="startDate", serialization_alias="startDate"
+    )
+    end_date: str | None = Field(
+        default=None, alias="endDate", serialization_alias="endDate"
+    )
 
 
 class PlanResponse(BaseModel):
@@ -207,6 +230,12 @@ class RunResult:
     patient_name: str = ""
     assignment_token: str = ""
     assigned_patient: str = ""
+    edit_token: str = ""
+    source_document: str = "Pasted discharge summary"
+    readability_en: dict[str, Any] | None = None
+    readability_te: dict[str, Any] | None = None
+    provenance: list[dict[str, Any]] = field(default_factory=list)
+    correction_history: list[dict[str, Any]] = field(default_factory=list)
 
 
 @dataclass
@@ -214,10 +243,18 @@ class _PendingWebRun:
     result: RunResult
     plan: CarePlan
     source_text: str
+    source_document: str = "Pasted discharge summary"
+    original_plan: CarePlan | None = None
+    translations: dict[str, Any] | None = None
+    corrections: dict[str, dict[str, Any]] = field(default_factory=dict)
+    history: list[dict[str, Any]] = field(default_factory=list)
+    assigned_patient_id: str | None = None
+    translate: bool = True
 
 
 _PENDING_WEB_RUNS: dict[str, _PendingWebRun] = {}
 _ASSIGNABLE_WEB_RUNS: dict[str, _PendingWebRun] = {}
+_EDITABLE_WEB_RUNS: dict[str, _PendingWebRun] = {}
 
 
 def _patient_name_from_text(source_text: str) -> str | None:
@@ -276,16 +313,56 @@ def _ready_patient_generation(
         or not fridge_sheet.startswith("data:application/pdf;base64,")
     ):
         raise ValueError(f"Released patient plan {record.get('id')} has incomplete artifacts.")
-    return {
+
+    assigned_at = record.get("assigned_at")
+    issued_date = (
+        assigned_at[:10]
+        if isinstance(assigned_at, str) and len(assigned_at) >= 10
+        else None
+    )
+    care_plan_payload: dict[str, Any] | None = None
+    source_text = record.get("source_text")
+    plan_json = record.get("plan_json")
+    if isinstance(source_text, str) and isinstance(plan_json, str) and plan_json.strip():
+        plan = CarePlan.model_validate_json(plan_json, context={"source_text": source_text})
+        timetable = build_timetable(
+            plan,
+            source_text=source_text,
+            fallback_start_date=issued_date,
+        )
+        care_plan_payload = serialize_patient_care_plan(
+            plan,
+            source_text,
+            timetable=timetable,
+            plan_issued_date=issued_date,
+        )
+
+    payload: dict[str, Any] = {
         "status": "ready",
         "english": english,
         "telugu": telugu,
         "timetable": timetable,
         "pdf": fridge_sheet,
     }
+    if care_plan_payload is not None:
+        payload["carePlan"] = care_plan_payload
+    return payload
 
 
 def _patient_generation(record: dict[str, Any]) -> dict[str, Any]:
+    if record.get("revoked") is True:
+        raw_reasons = record.get("revoke_reasons")
+        reasons = (
+            [reason for reason in raw_reasons if isinstance(reason, str) and reason.strip()]
+            if isinstance(raw_reasons, list)
+            else []
+        )
+        return {
+            "status": "failed",
+            "message": "This plan was held or revoked by a clinician.",
+            "flags": reasons or ["Held by a clinician for further review."],
+        }
+
     if record.get("verified") is True:
         fridge_sheet = record.get("fridge_sheet")
         if not isinstance(fridge_sheet, str):
@@ -428,31 +505,64 @@ def _panel(title: str, lang: str, text: str, report: FaithfulnessReport) -> Pane
     )
 
 
-def run_pipeline(source_text: str, translate: bool = True) -> RunResult:
-    """Run the same steps as `python -m medplain run --lang te [--translate]`."""
-    load_dotenv(dotenv_path=PROJECT_ROOT / ".env", override=False)
-    client = create_model_client()
-    result = extract_care_plan(source_text, client=client)
-    backend = client.last_attempt.label if client.last_attempt is not None else ""
-    if isinstance(result, NeedsReview):
-        return RunResult(
-            verdict="NEEDS REVIEW",
-            headline="The model output did not validate, so there is no care plan to check.",
-            reasons=[
-                "Extraction failed validation twice. The page shows the raw output "
-                "instead of guessing at a plan."
-            ],
-            raw_model_output=result.raw_model_output,
-            backend=backend,
+def _assigned_accounts_summary() -> list[dict[str, Any]]:
+    """Summarize stored created patient accounts for authenticated clinician oversight."""
+    with _PATIENT_ACCOUNTS_LOCK:
+        try:
+            records = _read_patient_accounts()
+        except ValueError:
+            return []
+    items: list[dict[str, Any]] = []
+    for record in records:
+        patient_id = record.get("id")
+        name = record.get("name")
+        if not isinstance(patient_id, str) or not isinstance(name, str):
+            continue
+        generation = _patient_generation(record)
+        revoked = record.get("revoked") is True
+        if revoked:
+            status = "revoked"
+        elif generation.get("status") == "ready":
+            status = "ready"
+        else:
+            status = "held"
+        items.append(
+            {
+                "id": patient_id,
+                "name": name,
+                "diagnosis": record.get("diagnosis") or "",
+                "status": status,
+                "revoked": revoked,
+                "assigned_at": record.get("assigned_at") or "",
+                "flags": list(generation.get("flags") or []),
+            }
         )
+    return items
 
-    translations = translate_plan_items(result, client=client) if translate else None
-    english_text = render_english(result, translations)
-    english_report = check_faithfulness(result, english_text, source_text)
-    telugu_text = render_telugu(result, translations)
+
+def _evaluate_plan_into_result(
+    plan: CarePlan,
+    source_text: str,
+    *,
+    summary_id: str,
+    source_document: str,
+    translate: bool,
+    translations: dict[str, Any] | None,
+    backend: str = "",
+    original_plan: CarePlan | None = None,
+    corrections: dict[str, dict[str, Any]] | None = None,
+    history: list[dict[str, Any]] | None = None,
+    existing_review_token: str = "",
+    existing_assignment_token: str = "",
+    existing_edit_token: str = "",
+    assigned_patient: str = "",
+) -> RunResult:
+    english_text = render_english(plan, translations)
+    english_report = check_faithfulness(plan, english_text, source_text)
+    telugu_text = render_telugu(plan, translations)
     translation_reasons = translation_review_reasons(translations) if translate else ()
     telugu_report = check_faithfulness(
-        result,
+        plan,
         telugu_text,
         source_text,
         check_text_fields=False,
@@ -467,7 +577,6 @@ def run_pipeline(source_text: str, translate: bool = True) -> RunResult:
             for flag in review.report_flags(report)
         )
     )
-
     panels = [
         _panel("English", "en", english_text, english_report),
         _panel("Telugu", "te", telugu_text, telugu_report),
@@ -489,7 +598,7 @@ def run_pipeline(source_text: str, translate: bool = True) -> RunResult:
         )
     else:
         headline = "At least one output contains text the checker could not trace to the source."
-    summary_id = _summary_id_from_text(source_text)
+
     try:
         review_record = review.authorize_export(
             summary_id,
@@ -503,7 +612,7 @@ def run_pipeline(source_text: str, translate: bool = True) -> RunResult:
     fridge_data_uri = ""
     if not review_required:
         fridge_pdf = build_fridge_sheet_pdf(
-            result,
+            plan,
             source_text,
             summary_id,
             review_attribution=review.review_attribution(review_record),
@@ -512,29 +621,133 @@ def run_pipeline(source_text: str, translate: bool = True) -> RunResult:
         fridge_data_uri = "data:application/pdf;base64," + base64.b64encode(fridge_pdf).decode(
             "ascii"
         )
-    run_result = RunResult(
+
+    timetable = build_timetable(
+        plan,
+        source_text=source_text,
+        fallback_start_date=date.today().isoformat(),
+    )
+    all_unverified = tuple(
+        dict.fromkeys((*english_report.unverified_tokens, *telugu_report.unverified_tokens))
+    )
+    provenance_rows = build_plan_provenance(
+        plan,
+        source_text,
+        summary_id=summary_id,
+        source_document=source_document,
+        original_plan=original_plan,
+        corrections=corrections,
+        timetable=timetable,
+        unverified_tokens=all_unverified,
+        telugu_translations=translations,
+    )
+    history_list = list(history or [])
+    if not history_list:
+        history_list.append(
+            {
+                "timestamp": datetime.now(timezone.utc)
+                .isoformat(timespec="seconds")
+                .replace("+00:00", "Z"),
+                "action": "extracted",
+                "clinician": "",
+                "reviewer": "",
+                "field_path": "care_plan",
+                "previous_value": "",
+                "new_value": f"Extracted {len(plan.medications)} medicine(s)",
+                "note": "Initial grounded extraction",
+            }
+        )
+    if review_record is not None and not any(
+        entry.get("action") == "review_signed_off"
+        and entry.get("timestamp") == review_record.timestamp
+        for entry in history_list
+    ):
+        history_list.append(
+            {
+                "timestamp": review_record.timestamp,
+                "action": "review_signed_off",
+                "clinician": review_record.clinician or "",
+                "reviewer": review_record.reviewer,
+                "field_path": "review_gate",
+                "previous_value": "held",
+                "new_value": "released",
+                "note": review_record.note,
+            }
+        )
+
+    return RunResult(
         verdict="VERIFIED" if verified else "FLAGGED",
         headline=headline,
         verified=verified,
         reasons=reasons,
         panels=panels,
-        plan_json=result.model_dump_json(indent=2),
+        internal_diagnostics=[w.text for w in plan.warnings if w.diagnostic],
+        plan_json=plan.model_dump_json(indent=2),
         backend=backend,
         fridge_sheet_data_uri=fridge_data_uri,
         summary_id=summary_id,
         review_required=review_required,
         review_flags=flags,
+        review_token=existing_review_token if review_required else "",
         reviewer=review_record.reviewer if review_record is not None else "",
         review_timestamp=review_record.timestamp if review_record is not None else "",
+        review_note=review_record.note if review_record is not None else "",
         generated_at=datetime.now().strftime("%d %b %Y, %H:%M"),
         english_plan=english_text,
         telugu_plan=telugu_text,
-        timetable=build_timetable(result),
+        timetable=timetable,
+        patient_name=_patient_name_from_text(source_text) or "",
+        assignment_token=existing_assignment_token,
+        assigned_patient=assigned_patient,
+        edit_token=existing_edit_token,
+        source_document=source_document,
+        readability_en=assess_english_readability(english_text),
+        readability_te=assess_telugu_readability(telugu_text),
+        provenance=provenance_rows,
+        correction_history=history_list,
     )
-    if review_required:
+
+
+def run_pipeline(source_text: str, translate: bool = True) -> RunResult:
+    """Run the same steps as `python -m medplain run --lang te [--translate]`."""
+    load_dotenv(dotenv_path=PROJECT_ROOT / ".env", override=False)
+    client = create_model_client()
+    result = extract_care_plan(source_text, client=client)
+    backend = client.last_attempt.label if client.last_attempt is not None else ""
+    if isinstance(result, NeedsReview):
+        return RunResult(
+            verdict="NEEDS REVIEW",
+            headline="The model output did not validate, so there is no care plan to check.",
+            reasons=[
+                "Extraction failed validation twice. The page shows the raw output "
+                "instead of guessing at a plan."
+            ],
+            raw_model_output=result.raw_model_output,
+            backend=backend,
+        )
+
+    translations = translate_plan_items(result, client=client) if translate else None
+    summary_id = _summary_id_from_text(source_text)
+    run_result = _evaluate_plan_into_result(
+        result,
+        source_text,
+        summary_id=summary_id,
+        source_document="Pasted discharge summary",
+        translate=translate,
+        translations=dict(translations) if translations is not None else None,
+        backend=backend,
+    )
+    if run_result.review_required:
         token = secrets.token_urlsafe(24)
         run_result.review_token = token
-        _PENDING_WEB_RUNS[token] = _PendingWebRun(run_result, result, source_text)
+        _PENDING_WEB_RUNS[token] = _PendingWebRun(
+            run_result,
+            result,
+            source_text,
+            translations=dict(translations) if translations is not None else None,
+            history=list(run_result.correction_history),
+            translate=translate,
+        )
     return run_result
 
 
@@ -579,9 +792,11 @@ def _page(request: Request, context: dict[str, object], status_code: int = 200) 
             request.session["csrf_token"] = csrf_token
         page_context["clinician_name"] = clinician
         page_context["csrf_token"] = csrf_token
+        page_context["assigned_accounts"] = _assigned_accounts_summary()
     else:
         page_context["clinician_name"] = ""
         page_context["csrf_token"] = ""
+        page_context["assigned_accounts"] = []
     return templates.TemplateResponse(
         request=request,
         name="index.html",
@@ -710,6 +925,7 @@ async def run_form(request: Request) -> Response:
     form = await request.form()
     summary = form.get("summary")
     text = summary.strip() if isinstance(summary, str) else ""
+    source_document = "Pasted discharge summary"
     upload = form.get("upload")
     if isinstance(upload, UploadFile) and upload.filename:
         data = await upload.read(MAX_UPLOAD_BYTES + 1)
@@ -719,6 +935,7 @@ async def run_form(request: Request) -> Response:
         file_text = data.decode("utf-8", errors="replace").strip()
         if file_text:
             text = file_text
+            source_document = f"Uploaded file: {Path(upload.filename).name}"
     if not text:
         message = "Paste a discharge summary or choose a .txt file first."
         return _page(request, _context(error=message), status_code=400)
@@ -728,6 +945,11 @@ async def run_form(request: Request) -> Response:
         result = await run_in_threadpool(run_pipeline, text, use_translation)
         result.summary_id = result.summary_id or _summary_id_from_text(text)
         result.patient_name = _patient_name_from_text(text) or ""
+        result.source_document = source_document
+        if result.english_plan and result.readability_en is None:
+            result.readability_en = assess_english_readability(result.english_plan)
+        if result.telugu_plan and result.readability_te is None:
+            result.readability_te = assess_telugu_readability(result.telugu_plan)
         if result.plan_json:
             plan = CarePlan.model_validate_json(
                 result.plan_json,
@@ -736,12 +958,39 @@ async def run_form(request: Request) -> Response:
             result.internal_diagnostics = [
                 warning.text for warning in plan.warnings if warning.diagnostic
             ]
-            result.assignment_token = secrets.token_urlsafe(24)
-            _ASSIGNABLE_WEB_RUNS[result.assignment_token] = _PendingWebRun(
+            if not result.provenance:
+                result.provenance = build_plan_provenance(
+                    plan,
+                    text,
+                    summary_id=result.summary_id,
+                    source_document=source_document,
+                    timetable=result.timetable,
+                )
+            existing_pending = (
+                _PENDING_WEB_RUNS.get(result.review_token)
+                if result.review_token
+                else None
+            )
+            assign_token = secrets.token_urlsafe(24)
+            edit_token = secrets.token_urlsafe(24)
+            result.assignment_token = assign_token
+            result.edit_token = edit_token
+            pending = existing_pending or _PendingWebRun(
                 result,
                 plan,
                 text,
+                source_document=source_document,
+                history=list(result.correction_history),
+                translate=use_translation,
             )
+            pending.source_document = source_document
+            pending.plan = plan
+            if pending.original_plan is None:
+                pending.original_plan = plan
+            _ASSIGNABLE_WEB_RUNS[assign_token] = pending
+            _EDITABLE_WEB_RUNS[edit_token] = pending
+            if result.review_token:
+                _PENDING_WEB_RUNS[result.review_token] = pending
     except Exception as error:  # show the failure instead of an empty 500 page
         return _page(
             request,
@@ -793,8 +1042,15 @@ async def assign_patient(request: Request) -> Response:
                 "diagnosis": pending.plan.diagnosis_summary.text,
                 "summary_id": pending.result.summary_id,
                 "verified": pending.result.verified,
+                "revoked": False,
+                "assigned_at": datetime.now(timezone.utc)
+                .isoformat(timespec="seconds")
+                .replace("+00:00", "Z"),
                 "review_flags": list(pending.result.review_flags),
                 "plan_json": pending.plan.model_dump_json(),
+                "original_plan_json": (pending.original_plan or pending.plan).model_dump_json(),
+                "correction_history": list(pending.history or pending.result.correction_history),
+                "source_document": pending.source_document,
                 "source_text": pending.source_text,
                 "english_plan": pending.result.english_plan,
                 "telugu_plan": pending.result.telugu_plan,
@@ -803,6 +1059,7 @@ async def assign_patient(request: Request) -> Response:
             }
             records.append(account)
             _write_patient_accounts(records)
+            pending.assigned_patient_id = patient_id
     except (OSError, ValueError, KeyError) as error:
         return _page(
             request,
@@ -902,6 +1159,18 @@ async def submit_review(request: Request) -> HTMLResponse:
     pending.result.fridge_sheet_data_uri = "data:application/pdf;base64," + base64.b64encode(
         fridge_pdf
     ).decode("ascii")
+    review_event = {
+        "timestamp": record.timestamp,
+        "action": "review_signed_off",
+        "clinician": clinician,
+        "reviewer": record.reviewer,
+        "field_path": "review_gate",
+        "previous_value": "held",
+        "new_value": "released",
+        "note": note.strip(),
+    }
+    pending.history.append(review_event)
+    pending.result.correction_history = list(pending.history)
     _PENDING_WEB_RUNS.pop(token, None)
     return _page(
         request,
@@ -911,6 +1180,244 @@ async def submit_review(request: Request) -> HTMLResponse:
             translate=True,
         ),
     )
+
+
+def _require_clinician_and_csrf(request: Request, csrf_token: Any) -> str:
+    clinician = _clinician_name(request)
+    if clinician is None:
+        raise HTTPException(status_code=401, detail="Clinician login is required.")
+    expected_csrf_token = request.session.get("csrf_token")
+    if (
+        not isinstance(csrf_token, str)
+        or not isinstance(expected_csrf_token, str)
+        or not hmac.compare_digest(csrf_token, expected_csrf_token)
+    ):
+        raise HTTPException(status_code=403, detail="CSRF token is invalid.")
+    return clinician
+
+
+@app.post("/correct", response_class=HTMLResponse)
+async def submit_correction(request: Request) -> HTMLResponse:
+    form = await request.form()
+    clinician = _require_clinician_and_csrf(request, form.get("csrf_token"))
+    edit_token = form.get("edit_token")
+    pending = _EDITABLE_WEB_RUNS.get(edit_token) if isinstance(edit_token, str) else None
+    if pending is None:
+        return _page(
+            request,
+            _context(error="This generated plan is no longer available to edit."),
+            status_code=400,
+        )
+
+    field_path = form.get("field_path")
+    corrected_value = form.get("corrected_value")
+    note = form.get("correction_note")
+    reviewer = form.get("reviewer")
+    reviewer_name = (
+        reviewer.strip() if isinstance(reviewer, str) and reviewer.strip() else clinician
+    )
+    note_text = note.strip() if isinstance(note, str) else ""
+    if not isinstance(field_path, str) or not isinstance(corrected_value, str) or not note_text:
+        return _page(
+            request,
+            _context(
+                result=pending.result,
+                source_text=pending.source_text,
+                error="Enter a field value and clinician correction note.",
+            ),
+            status_code=400,
+        )
+
+    try:
+        if pending.original_plan is None:
+            pending.original_plan = pending.plan
+        updated_plan, previous_value = apply_plan_correction(
+            pending.plan,
+            pending.source_text,
+            field_path,
+            corrected_value,
+        )
+    except ValueError as error:
+        return _page(
+            request,
+            _context(
+                result=pending.result,
+                source_text=pending.source_text,
+                error=f"Could not apply correction: {error}",
+            ),
+            status_code=400,
+        )
+
+    timestamp = (
+        datetime.now(timezone.utc).isoformat(timespec="seconds").replace("+00:00", "Z")
+    )
+    pending.plan = updated_plan
+    pending.corrections[field_path] = {
+        "extracted_value": previous_value,
+        "corrected_value": corrected_value.strip(),
+        "reviewer": reviewer_name,
+        "clinician": clinician,
+        "timestamp": timestamp,
+        "note": note_text,
+    }
+    pending.history.append(
+        {
+            "timestamp": timestamp,
+            "action": "manual_correction",
+            "clinician": clinician,
+            "reviewer": reviewer_name,
+            "field_path": field_path,
+            "previous_value": previous_value or "Not specified",
+            "new_value": corrected_value.strip() or "Cleared",
+            "note": note_text,
+        }
+    )
+
+    translations = dict(pending.translations) if pending.translations is not None else None
+    if pending.translate:
+        try:
+            client = create_model_client()
+            retranslated = await run_in_threadpool(
+                translate_plan_items,
+                updated_plan,
+                client=client,
+            )
+            translations = dict(retranslated)
+        except Exception:
+            # Keep deterministic fallback without fabricating translations if offline.
+            pass
+    pending.translations = translations
+
+    old_review_token = pending.result.review_token
+    review_token = old_review_token or secrets.token_urlsafe(24)
+    updated_result = _evaluate_plan_into_result(
+        updated_plan,
+        pending.source_text,
+        summary_id=pending.result.summary_id or _summary_id_from_text(pending.source_text),
+        source_document=pending.source_document,
+        translate=pending.translate,
+        translations=translations,
+        backend=pending.result.backend,
+        original_plan=pending.original_plan,
+        corrections=pending.corrections,
+        history=pending.history,
+        existing_review_token=review_token,
+        existing_assignment_token=pending.result.assignment_token,
+        existing_edit_token=edit_token,
+        assigned_patient=pending.result.assigned_patient,
+    )
+    pending.result = updated_result
+    if updated_result.review_required:
+        _PENDING_WEB_RUNS[review_token] = pending
+    elif old_review_token:
+        _PENDING_WEB_RUNS.pop(old_review_token, None)
+
+    if pending.assigned_patient_id:
+        with _PATIENT_ACCOUNTS_LOCK:
+            records = _read_patient_accounts()
+            for record in records:
+                if record.get("id") == pending.assigned_patient_id:
+                    record["diagnosis"] = updated_plan.diagnosis_summary.text
+                    record["verified"] = updated_result.verified
+                    record["review_flags"] = list(updated_result.review_flags)
+                    record["plan_json"] = updated_plan.model_dump_json()
+                    record["correction_history"] = list(pending.history)
+                    record["english_plan"] = updated_result.english_plan
+                    record["telugu_plan"] = updated_result.telugu_plan
+                    record["timetable"] = updated_result.timetable
+                    record["fridge_sheet"] = updated_result.fridge_sheet_data_uri
+                    break
+            _write_patient_accounts(records)
+
+    return _page(
+        request,
+        _context(
+            result=updated_result,
+            source_text=pending.source_text,
+            translate=pending.translate,
+        ),
+    )
+
+
+@app.post("/patients/{patient_id}/revoke", response_class=HTMLResponse)
+async def revoke_patient_plan(patient_id: str, request: Request) -> Response:
+    form = await request.form()
+    clinician = _require_clinician_and_csrf(request, form.get("csrf_token"))
+    raw_reason = form.get("reason")
+    reason = (
+        raw_reason.strip()
+        if isinstance(raw_reason, str) and raw_reason.strip()
+        else "Held or revoked by clinician for further review."
+    )
+    timestamp = (
+        datetime.now(timezone.utc).isoformat(timespec="seconds").replace("+00:00", "Z")
+    )
+    with _PATIENT_ACCOUNTS_LOCK:
+        records = _read_patient_accounts()
+        found = False
+        for record in records:
+            if record.get("id") == patient_id:
+                found = True
+                record["revoked"] = True
+                record["revoke_reasons"] = [reason]
+                history = list(record.get("correction_history") or [])
+                history.append(
+                    {
+                        "timestamp": timestamp,
+                        "action": "revoked",
+                        "clinician": clinician,
+                        "reviewer": clinician,
+                        "field_path": "release_status",
+                        "previous_value": "released",
+                        "new_value": "revoked",
+                        "note": reason,
+                    }
+                )
+                record["correction_history"] = history
+                break
+        if not found:
+            raise HTTPException(status_code=404, detail="Patient account not found.")
+        _write_patient_accounts(records)
+    return _page(request, _context())
+
+
+@app.post("/patients/{patient_id}/restore", response_class=HTMLResponse)
+async def restore_patient_plan(patient_id: str, request: Request) -> Response:
+    form = await request.form()
+    clinician = _require_clinician_and_csrf(request, form.get("csrf_token"))
+    timestamp = (
+        datetime.now(timezone.utc).isoformat(timespec="seconds").replace("+00:00", "Z")
+    )
+    with _PATIENT_ACCOUNTS_LOCK:
+        records = _read_patient_accounts()
+        found = False
+        for record in records:
+            if record.get("id") == patient_id:
+                found = True
+                record["revoked"] = False
+                record.pop("revoke_reasons", None)
+                history = list(record.get("correction_history") or [])
+                history.append(
+                    {
+                        "timestamp": timestamp,
+                        "action": "restored",
+                        "clinician": clinician,
+                        "reviewer": clinician,
+                        "field_path": "release_status",
+                        "previous_value": "revoked",
+                        "new_value": "active_gate",
+                        "note": (
+                            "Clinician cleared manual revocation; subject to "
+                            "verification/review gate."
+                        ),
+                    }
+                )
+                record["correction_history"] = history
+                break
+        if not found:
+            raise HTTPException(status_code=404, detail="Patient account not found.")
+        _write_patient_accounts(records)
+    return _page(request, _context())
 
 
 def run() -> None:

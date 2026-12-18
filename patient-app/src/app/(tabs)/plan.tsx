@@ -46,6 +46,8 @@ export default function PlanScreen() {
   const patientWarnings = bundle.warnings.filter((warning) => warning.diagnostic !== true);
   const activityItems = [...(bundle.activity ?? []), ...bundle.lifestyleAdvice];
   const otherAdvice = bundle.otherAdvice ?? [];
+  const allergies = bundle.allergies ?? [];
+  const restrictions = bundle.restrictions ?? [];
   const conditionOnDischarge = bundle.conditionOnDischarge ?? [];
 
   return (
@@ -84,6 +86,12 @@ export default function PlanScreen() {
                     : medicine.with_food === false
                       ? 'Take without food'
                       : null;
+                const dateWindow =
+                  medicine.start_date && medicine.end_date
+                    ? `${medicine.start_date} to ${medicine.end_date}`
+                    : medicine.start_date
+                      ? `From ${medicine.start_date}`
+                      : null;
                 return (
                   <View
                     key={`${index}-${medicine.name}-${medicine.source_quote}`}
@@ -98,11 +106,39 @@ export default function PlanScreen() {
                         {[medicine.dose, medicine.route, medicine.frequency].filter(Boolean).join(' · ')}
                       </Text>
                     ) : null}
+                    {medicine.explicit_times?.length ? (
+                      <Text style={textStyles.muted}>
+                        Explicit times: {medicine.explicit_times.join(', ')}
+                      </Text>
+                    ) : null}
                     {duration ? <Text style={textStyles.muted}>{duration}</Text> : null}
+                    {dateWindow ? <Text style={textStyles.muted}>{dateWindow}</Text> : null}
                     {foodGuidance ? <Text style={textStyles.muted}>{foodGuidance}</Text> : null}
                   </View>
                 );
               })}
+            </Card>
+          ) : null}
+
+          {allergies.length > 0 ? (
+            <Card>
+              <SectionTitle>Allergies</SectionTitle>
+              {allergies.map((item, index) => (
+                <Text key={`${index}-${item.text}-${item.source_quote}`} style={textStyles.body}>
+                  {item.text}
+                </Text>
+              ))}
+            </Card>
+          ) : null}
+
+          {restrictions.length > 0 ? (
+            <Card>
+              <SectionTitle>Restrictions</SectionTitle>
+              {restrictions.map((item, index) => (
+                <Text key={`${index}-${item.text}-${item.source_quote}`} style={textStyles.body}>
+                  {item.text}
+                </Text>
+              ))}
             </Card>
           ) : null}
 

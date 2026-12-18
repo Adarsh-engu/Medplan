@@ -7,7 +7,7 @@ import re
 import sys
 import time
 from collections import Counter
-from datetime import date, datetime, timedelta
+from datetime import date, timedelta
 from pathlib import Path
 from typing import Any
 
@@ -15,43 +15,19 @@ from medplain.model import create_model_client
 from medplain.organizer_data import load_summary, load_summary_ids
 from medplain.paths import repo_root
 from medplain.planner import NeedsReview, extract_care_plan, normalize_medication_dose
+from medplain.readability import _flesch_kincaid_grade
 from medplain.render_english import render_english
 from medplain.render_telugu import render_telugu
 from medplain.schema import CarePlan, Medication
+from medplain.timing import (
+    _DATE_CANDIDATE,
+    _date_as_iso,
+    _discharge_date_as_iso,
+    _instruction_category,
+)
 from medplain.translate_te import translate_plan_items
 
 PROJECT_ROOT = repo_root()
-_DATE_TEXT_PATTERN = (
-    r"(?:\d{4}-\d{1,2}-\d{1,2}|"
-    r"\d{1,2}[./-]\d{1,2}[./-]\d{2,4}|"
-    r"\d{1,2}-[A-Za-z]{3}-\d{2,4}|"
-    r"\d{1,2}(?:st|nd|rd|th)?[\s-]+[A-Za-z]{3,9}[\s-]+\d{2,4})"
-)
-_DATE_CANDIDATE = re.compile(
-    rf"\b{_DATE_TEXT_PATTERN}\b",
-    re.IGNORECASE,
-)
-_DATE_FORMATS = (
-    "%Y-%m-%d",
-    "%d/%m/%Y",
-    "%d-%m-%Y",
-    "%d.%m.%Y",
-    "%d-%b-%y",
-    "%d-%b-%Y",
-    "%d %b %Y",
-    "%d %B %Y",
-    "%d-%b-%Y",
-    "%d-%B-%Y",
-    "%d %b %y",
-    "%d %B %y",
-    "%d-%B-%y",
-)
-_ORDINAL_SUFFIX = re.compile(r"(?<=\d)(?:st|nd|rd|th)\b", re.IGNORECASE)
-_DISCHARGE_DATE_CONTEXT = re.compile(
-    r"\b(?:DOD|DATE\s+OF\s+DISCHARGE|DISCHARGE\s+DATE|DISCHARGED\s+ON)"
-    rf"(?:\s*[:\-]\s*|\s+)(?P<date>{_DATE_TEXT_PATTERN})",
-    re.IGNORECASE,
-)
 _RELATIVE_FOLLOW_UP = re.compile(r"\b(?:after|in)\s+(\d+)\s+(day|week)s?\b", re.IGNORECASE)
 _TILL_REVIEW_DURATION = re.compile(
     r"\b(?:till|until)\s+(?:the\s+)?(?:next\s+)?(?:visit|review)\b",
@@ -59,26 +35,12 @@ _TILL_REVIEW_DURATION = re.compile(
 )
 _LIFELONG_DURATION = re.compile(r"\blife\s*long\b", re.IGNORECASE)
 _DOCTOR_NAME = re.compile(r"\bDr\.?\s+[A-Z][A-Za-z'.-]*")
-_ACTIVITY_OR_INSTRUCTIONS = re.compile(
-    r"^\s*(?P<label>ACTIVITY\s+AND\s+LIMITATIONS|DISCHARGE\s+INSTRUCTIONS)"
-    r"\s*[:,-]",
-    re.IGNORECASE | re.MULTILINE,
-)
-_ACTIVITY_KEYWORD = re.compile(
-    r"\b(?:walk(?:s|ed|ing)?|ambulation|mobilis(?:e|ed|ing|ation)|"
-    r"mobiliz(?:e|ed|ing|ation)|exercise(?:s|d|ing)?|physiotherapy|stairs|"
-    r"lift(?:ing)?|squat(?:s|ting)?|stand(?:s|ing)?|sit(?:s|ting)?|"
-    r"take\s+(?:(?:a|some)\s+)?rest|rest\s+as\s+needed|sleep\s+position)\b",
-    re.IGNORECASE,
-)
-_WORD = re.compile(r"[A-Za-z]+(?:['’][A-Za-z]+)*|\d+(?:\.\d+)?")
 _COPY_WORD = re.compile(r"[A-Za-z]+(?:['’][A-Za-z]+)*")
 _DOSE_MENTION = re.compile(
     r"(?<![A-Za-z0-9])(?P<number>\d[\d,]*(?:\.\d+)?)\s*"
     r"(?P<unit>mcg|μg|mg|kg|g|ml|iu|units?|u|tablets?|tabs?|capsules?|caps?|puffs?|drops?)\b",
     re.IGNORECASE,
 )
-_VOWEL_GROUP = re.compile(r"[aeiouy]+", re.IGNORECASE)
 _COPY_STOP_WORDS = frozenset(
     """
     a about after again all also am an and any are as at be because been before being between both
@@ -134,25 +96,6 @@ _ALLOWED_LANGUAGE_CODES = frozenset(
 )
 
 
-def _date_as_iso(value: str) -> str | None:
-    for candidate in _DATE_CANDIDATE.findall(value):
-        candidate = _ORDINAL_SUFFIX.sub("", candidate)
-        for date_format in _DATE_FORMATS:
-            try:
-                return datetime.strptime(candidate, date_format).date().isoformat()
-            except ValueError:
-                continue
-    return None
-
-
-def _discharge_date_as_iso(source_text: str) -> str | None:
-    for match in _DISCHARGE_DATE_CONTEXT.finditer(source_text):
-        parsed = _date_as_iso(match.group("date"))
-        if parsed is not None:
-            return parsed
-    return None
-
-
 def _follow_up_date_as_iso(value: str, discharge_date: str | None) -> str | None:
     absolute_date = _date_as_iso(value)
     if absolute_date is not None:
@@ -163,18 +106,6 @@ def _follow_up_date_as_iso(value: str, discharge_date: str | None) -> str | None
     amount = int(relative.group(1))
     days = amount * (7 if relative.group(2).casefold() == "week" else 1)
     return (date.fromisoformat(discharge_date) + timedelta(days=days)).isoformat()
-
-
-def _instruction_category(source_text: str, quote: str) -> str:
-    quote_start = source_text.find(quote)
-    if quote_start < 0:
-        return "other_advice"
-    last_label = None
-    for match in _ACTIVITY_OR_INSTRUCTIONS.finditer(source_text, 0, quote_start):
-        last_label = match.group("label").casefold()
-    if (last_label and last_label.startswith("activity")) or _ACTIVITY_KEYWORD.search(quote):
-        return "activity"
-    return "other_advice"
 
 
 def _medication_how_to_take(medication: Medication) -> str:
@@ -227,28 +158,6 @@ def _submission_duration(medication: Medication) -> str:
     if medication.duration_days is not None:
         return f"{medication.duration_days} days"
     return ""
-
-
-def _flesch_kincaid_grade(text: str) -> float:
-    words = [word for word in _WORD.findall(text) if any(char.isalpha() for char in word)]
-    if not words:
-        return 0.0
-    sentence_count = max(1, len(re.findall(r"[.!?]+", text)))
-    syllables = sum(_syllable_count(word) for word in words)
-    grade = 0.39 * len(words) / sentence_count + 11.8 * syllables / len(words) - 15.59
-    return round(grade, 2)
-
-
-def _syllable_count(word: str) -> int:
-    normalized = re.sub(r"[^a-z]", "", word.casefold())
-    if not normalized:
-        return 0
-    count = len(_VOWEL_GROUP.findall(normalized))
-    if normalized.endswith("e") and not normalized.endswith(("le", "ye")) and count > 1:
-        count -= 1
-    if normalized.endswith("le") and len(normalized) > 2 and normalized[-3] not in "aeiouy":
-        count += 1
-    return max(1, count)
 
 
 def _prediction_object(

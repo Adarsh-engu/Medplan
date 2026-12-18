@@ -457,6 +457,133 @@
   </details>
   {% endif %}
 
+  {% if result.readability_en or result.readability_te %}
+  <section class="clinical-card" id="readability" aria-labelledby="readability-heading">
+    <div class="clinical-card__head">
+      <h2 id="readability-heading">Patient-facing readability assessment</h2>
+      <p class="clinical-disclaimer">Measures linguistic readability only — not medical accuracy, completeness, or clinical safety.</p>
+    </div>
+    <div class="readability-grid">
+      {% for item in [result.readability_en, result.readability_te] if item %}
+      <div class="readability-box">
+        <div class="readability-box__top">
+          <span class="readability-box__lang">{{ item.language_label }}</span>
+          <span class="status-pill {{ 'status-pill--ok' if item.rating == 'Easy to read' else 'status-pill--alert' if item.rating in ['Needs simplification', 'No Telugu text'] else 'status-pill--warn' }}">{{ item.rating }}</span>
+        </div>
+        <div class="readability-score">
+          {% if item.score is not none %}
+          <strong>{{ item.score }}</strong>
+          <span>{{ item.score_label }}</span>
+          {% else %}
+          <strong>N/A</strong>
+          <span>{{ item.score_label }}</span>
+          {% endif %}
+        </div>
+        <p class="readability-meta"><strong>Method:</strong> {{ item.method }}<br><strong>Formula:</strong> {{ item.formula }}</p>
+        <p class="readability-meta">
+          Words: {{ item.stats.word_count }} · Sentences: {{ item.stats.sentence_count }} · Avg sentence: {{ item.stats.avg_words_per_sentence }} words
+          {% if item.stats.avg_syllables_per_word is defined %} · Avg syllables/word: {{ item.stats.avg_syllables_per_word }}{% endif %}
+          {% if item.stats.avg_aksharas_per_word is defined %} · Avg aksharas/Telugu word: {{ item.stats.avg_aksharas_per_word }}{% endif %}
+        </p>
+        {% if item.flags %}
+        <ul class="readability-flags">
+          {% for flag in item.flags %}
+          <li><strong>{{ flag.message }}:</strong> {{ flag.detail }}</li>
+          {% endfor %}
+        </ul>
+        {% else %}
+        <p class="readability-meta">No long sentences, cryptic abbreviations, or jargon flags detected.</p>
+        {% endif %}
+      </div>
+      {% endfor %}
+    </div>
+  </section>
+  {% endif %}
+
+  {% if result.provenance %}
+  <section class="clinical-card" id="provenance" aria-labelledby="provenance-heading">
+    <div class="clinical-card__head">
+      <h2 id="provenance-heading">Clinical traceability &amp; source provenance</h2>
+      <p class="clinical-disclaimer">Inspect source evidence and record clinician corrections before releasing or signing off.</p>
+    </div>
+    <div class="trace-list">
+      {% for item in result.provenance %}
+      <article class="trace-item {{ 'trace-item--missing' if item.review_status == 'missing_evidence' else 'trace-item--corrected' if item.is_corrected else '' }}">
+        <div class="trace-item__head">
+          <strong>{{ item.field_label }} <span style="font-family:var(--mono);font-size:11px;color:var(--ink-3);">({{ item.field_path }})</span></strong>
+          <div class="trace-item__badges">
+            <span class="status-pill">{{ item.origin }}</span>
+            <span class="status-pill {{ 'status-pill--ok' if item.review_status in ['verified', 'corrected'] else 'status-pill--alert' if item.review_status == 'missing_evidence' else 'status-pill--warn' }}">{{ item.review_status }}</span>
+          </div>
+        </div>
+        <div class="trace-item__values">
+          {% if item.is_corrected %}
+          <div><strong>Original extracted value:</strong> {{ item.extracted_value }}</div>
+          <div><strong>Clinician-corrected value:</strong> {{ item.current_value }}{% if item.corrected_by %} <span style="color:var(--ink-3);">({{ item.corrected_by }} at {{ item.corrected_at }})</span>{% endif %}</div>
+          {% else %}
+          <div><strong>Care-plan value:</strong> {{ item.current_value }}</div>
+          {% endif %}
+          {% if item.telugu_excerpt %}
+          <div class="plan--te"><strong>Telugu item:</strong> {{ item.telugu_excerpt }}</div>
+          {% endif %}
+        </div>
+        {% if item.source_quote %}
+        <blockquote class="trace-quote">{{ item.source_quote }}</blockquote>
+        {% else %}
+        <p class="readability-meta"><strong>Source evidence:</strong> Unavailable / not traced verbatim in the summary.</p>
+        {% endif %}
+        <div class="trace-meta">
+          <span>Document: {{ item.source_document }}</span>
+          <span>Section: {{ item.section or 'Not stated' }}</span>
+          <span>Page: {{ item.page_number if item.page_number is not none else 'Unpaginated plain text' }}</span>
+          <span>Segments: {{ item.segment_ids|join(', ') if item.segment_ids else 'None' }}</span>
+          {% if item.note %}<span>Note: {{ item.note }}</span>{% endif %}
+        </div>
+        {% if clinician_name and result.edit_token and item.editable_kind %}
+        <details class="trace-edit">
+          <summary>Clinician correction</summary>
+          <form class="trace-edit__form" method="post" action="/correct">
+            <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+            <input type="hidden" name="edit_token" value="{{ result.edit_token }}">
+            <input type="hidden" name="field_path" value="{{ item.field_path }}">
+            <div class="trace-edit__row">
+              {% if item.editable_kind == 'bool_food' %}
+              <select name="corrected_value" aria-label="Corrected value for {{ item.field_label }}">
+                <option value="true" {% if 'with food' in item.current_value|lower %}selected{% endif %}>Take with food</option>
+                <option value="false" {% if 'without food' in item.current_value|lower %}selected{% endif %}>Take without food</option>
+                <option value="unknown">Not specified</option>
+              </select>
+              {% else %}
+              <input type="text" name="corrected_value" value="{{ item.raw_current_value }}" required aria-label="Corrected value for {{ item.field_label }}">
+              {% endif %}
+              <input type="text" name="correction_note" placeholder="Clinician reason for correction" required aria-label="Reason for correcting {{ item.field_label }}">
+              <button class="btn btn--quiet" type="submit">Save correction</button>
+            </div>
+          </form>
+        </details>
+        {% endif %}
+      </article>
+      {% endfor %}
+    </div>
+    {% if result.correction_history %}
+    <div style="margin-top: var(--s5);">
+      <h3 style="margin:0 0 var(--s2); font-size: var(--t-sm);">Session extraction, correction &amp; review log</h3>
+      <p class="clinical-disclaimer" style="margin-bottom: var(--s2);">Session record of extraction, clinician edits, and sign-off events in this workflow.</p>
+      <ul class="history-list">
+        {% for event in result.correction_history %}
+        <li>
+          <div><strong>{{ event.action }}</strong> · {{ event.field_path }} · <time class="mono">{{ event.timestamp }}</time></div>
+          {% if event.clinician or event.reviewer %}<div>Identity: {{ event.reviewer or event.clinician }}{% if event.clinician and event.reviewer and event.clinician != event.reviewer %} (signed in as {{ event.clinician }}){% endif %}</div>{% endif %}
+          {% if event.previous_value or event.new_value %}<div>{{ event.previous_value }} → {{ event.new_value }}</div>{% endif %}
+          {% if event.note %}<div>Note: {{ event.note }}</div>{% endif %}
+        </li>
+        {% endfor %}
+      </ul>
+    </div>
+    {% endif %}
+  </section>
+  {% endif %}
+
   {% if result.review_required %}
   <section class="gate" id="gate" aria-labelledby="gate-title">
     <div class="gate__head">
@@ -618,6 +745,41 @@
     </div>
   </section>
 
+  {% endif %}
+  {% if clinician_name and assigned_accounts %}
+  <section class="clinical-card" id="assigned-accounts" aria-labelledby="assigned-accounts-heading">
+    <div class="clinical-card__head">
+      <h2 id="assigned-accounts-heading">Assigned patient accounts</h2>
+      <p class="clinical-disclaimer">Clinicians can immediately hold, revoke, or restore patient-app access to server-assigned plans.</p>
+    </div>
+    <div class="trace-list">
+      {% for acct in assigned_accounts %}
+      <div class="account-row">
+        <div>
+          <strong>{{ acct.name }}</strong>
+          <span class="status-pill {{ 'status-pill--ok' if acct.status == 'ready' else 'status-pill--alert' if acct.status == 'revoked' else 'status-pill--warn' }}">{{ acct.status|upper }}</span>
+          <div class="trace-meta">
+            <span>ID: {{ acct.id }}</span>
+            {% if acct.diagnosis %}<span>Diagnosis: {{ acct.diagnosis }}</span>{% endif %}
+            {% if acct.assigned_at %}<span>Assigned: {{ acct.assigned_at }}</span>{% endif %}
+          </div>
+        </div>
+        {% if acct.revoked %}
+        <form method="post" action="/patients/{{ acct.id }}/restore" style="margin:0;">
+          <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+          <button class="btn btn--quiet" type="submit">Clear revocation</button>
+        </form>
+        {% else %}
+        <form method="post" action="/patients/{{ acct.id }}/revoke" style="margin:0; display:flex; gap:8px; align-items:center;">
+          <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+          <input type="hidden" name="reason" value="Held by clinician for review.">
+          <button class="btn btn--quiet" type="submit">Hold / Revoke plan</button>
+        </form>
+        {% endif %}
+      </div>
+      {% endfor %}
+    </div>
+  </section>
   {% endif %}
   <section id="recent-runs-section" hidden style="margin:28px 0 44px; background:#ffffff; border-radius:22px; padding:26px 30px; border:1px solid rgba(15,92,69,0.10); box-shadow:0 16px 40px rgba(15,92,69,0.06);">
     <div style="display:flex; align-items:center; justify-content:space-between; margin-bottom:16px;">

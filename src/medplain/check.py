@@ -14,7 +14,7 @@ from medplain.planner import (
 )
 from medplain.safety import SAFETY_CUE
 from medplain.schema import CarePlan
-from medplain.submit import _DATE_CANDIDATE, _date_as_iso
+from medplain.timing import _DATE_CANDIDATE, _date_as_iso, extract_explicit_clock_times
 
 _NUMBER_PATTERN = re.compile(r"\d+(?:[.,:/-]\d+)*")
 _LEADING_BULLETS = re.compile(r"^\s*[•\-*·]+\s*")
@@ -223,10 +223,23 @@ def check_faithfulness(
             verify(medication.duration_text, medication.source_quote)
         elif medication.duration_days is not None:
             verify(str(medication.duration_days), medication.source_quote)
+        if medication.explicit_times:
+            source_clock_times = set(extract_explicit_clock_times(medication.source_quote))
+            for clock_time in medication.explicit_times:
+                if clock_time not in source_clock_times and clock_time not in unverified:
+                    unverified.append(clock_time)
 
     for warning in plan.warnings:
         if check_text_fields and not warning.diagnostic:
             verify(warning.text, warning.source_quote)
+
+    for allergy in plan.allergies:
+        if check_text_fields:
+            verify(allergy.text, allergy.source_quote)
+
+    for restriction in plan.restrictions:
+        if check_text_fields:
+            verify(restriction.text, restriction.source_quote)
 
     for follow_up in plan.follow_ups:
         if check_text_fields:
@@ -259,6 +272,8 @@ def check_faithfulness(
         "other_advice": bool(plan.other_advice),
         "stop_medicines": bool(plan.stop_medicines),
         "wound_care": bool(plan.wound_care),
+        "allergies": bool(plan.allergies),
+        "restrictions": bool(plan.restrictions),
     }
     missing_required = []
     if not plan.medications:
@@ -279,6 +294,8 @@ def check_faithfulness(
         *(item.source_quote for item in plan.stop_medicines),
         *(item.source_quote for item in plan.wound_care),
         *(item.source_quote for item in plan.other_advice),
+        *(item.source_quote for item in plan.allergies),
+        *(item.source_quote for item in plan.restrictions),
     ]
     safety_quotes = [
         *(medication.source_quote for medication in plan.medications),
@@ -291,6 +308,8 @@ def check_faithfulness(
         *(item.source_quote for item in plan.stop_medicines),
         *(item.source_quote for item in plan.wound_care),
         *(item.source_quote for item in plan.other_advice),
+        *(item.source_quote for item in plan.allergies),
+        *(item.source_quote for item in plan.restrictions),
     ]
     used_ids: set[str] = set()
     safety_used_ids: set[str] = set()
@@ -337,6 +356,8 @@ def check_faithfulness(
         *plan.stop_medicines,
         *plan.wound_care,
         *plan.other_advice,
+        *plan.allergies,
+        *plan.restrictions,
     ]:
         if getattr(item, "diagnostic", False):
             continue

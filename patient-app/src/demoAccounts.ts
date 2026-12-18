@@ -67,10 +67,24 @@ function isTimetableEntry(item: unknown): item is TimetableEntry {
     return false;
   }
   const slots = item.slots;
-  return slots === null || (
-    isRecord(slots) &&
-    ['morning', 'afternoon', 'night', 'asNeeded'].every((key) => typeof slots[key] === 'string')
-  );
+  const slotsValid =
+    slots === null ||
+    (isRecord(slots) &&
+      ['morning', 'afternoon', 'night', 'asNeeded'].every((key) => typeof slots[key] === 'string'));
+  const explicitTimesValid =
+    item.explicitTimes === undefined ||
+    (Array.isArray(item.explicitTimes) && item.explicitTimes.every((t) => typeof t === 'string'));
+  const timingSourceValid =
+    item.timingSource === undefined ||
+    item.timingSource === 'explicit_clock' ||
+    item.timingSource === 'explicit_period' ||
+    item.timingSource === 'inferred' ||
+    item.timingSource === 'as_needed' ||
+    item.timingSource === 'unmapped';
+  const datesValid =
+    (item.startDate === undefined || item.startDate === null || typeof item.startDate === 'string') &&
+    (item.endDate === undefined || item.endDate === null || typeof item.endDate === 'string');
+  return slotsValid && explicitTimesValid && timingSourceValid && datesValid;
 }
 
 function isBackendCarePlan(value: unknown): value is BackendCarePlan {

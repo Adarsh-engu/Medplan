@@ -79,6 +79,19 @@ function normalizeMedications(items: unknown): Medication[] {
       with_food: typeof item.with_food === 'boolean' ? item.with_food : null,
       source_quote: typeof item.source_quote === 'string' ? item.source_quote : '',
       plain_language_purpose: cleanOptionalString(item.plain_language_purpose),
+      explicit_times: Array.isArray(item.explicit_times)
+        ? item.explicit_times.filter((entry): entry is string => typeof entry === 'string' && Boolean(entry.trim()))
+        : undefined,
+      timing_source:
+        item.timing_source === 'explicit_clock' ||
+        item.timing_source === 'explicit_period' ||
+        item.timing_source === 'inferred' ||
+        item.timing_source === 'as_needed' ||
+        item.timing_source === 'unmapped'
+          ? item.timing_source
+          : undefined,
+      start_date: cleanOptionalString(item.start_date),
+      end_date: cleanOptionalString(item.end_date),
     });
   }
   return result;
@@ -135,6 +148,8 @@ function hasAnyStructuredField(carePlan: BackendCarePlan): boolean {
       carePlan.wound_care?.length ||
       carePlan.otherAdvice?.length ||
       carePlan.other_advice?.length ||
+      carePlan.allergies?.length ||
+      carePlan.restrictions?.length ||
       carePlan.conditionOnDischarge?.length ||
       carePlan.condition_on_discharge?.length ||
       typeof carePlan.continuePreviousMedications === 'boolean' ||
@@ -167,6 +182,8 @@ export function heldPatientBundle(
     stopMedicines: [],
     woundCare: [],
     otherAdvice: [],
+    allergies: [],
+    restrictions: [],
     conditionOnDischarge: [],
     continuePreviousMedications: false,
     hasStructuredCarePlan: false,
@@ -218,12 +235,15 @@ export function generatedBundle(
   const otherAdvice = carePlan
     ? normalizeQuotedList(carePlan.otherAdvice ?? carePlan.other_advice)
     : [];
+  const allergies = carePlan ? normalizeQuotedList(carePlan.allergies) : [];
+  const restrictions = carePlan ? normalizeQuotedList(carePlan.restrictions) : [];
   const conditionOnDischarge = carePlan
     ? normalizeQuotedList(carePlan.conditionOnDischarge ?? carePlan.condition_on_discharge)
     : [];
   const continuePreviousMedications = Boolean(
     carePlan?.continuePreviousMedications ?? carePlan?.continue_previous_medications,
   );
+  const planIssuedDate = cleanOptionalString(carePlan?.planIssuedDate ?? carePlan?.plan_issued_date);
 
   return {
     id,
@@ -240,9 +260,12 @@ export function generatedBundle(
     stopMedicines,
     woundCare,
     otherAdvice,
+    allergies,
+    restrictions,
     conditionOnDischarge,
     continuePreviousMedications,
     hasStructuredCarePlan,
+    planIssuedDate,
     patientText: language === 'te' ? plan.telugu : plan.english,
     patientTextEn: plan.english,
     patientTextTe: plan.telugu,

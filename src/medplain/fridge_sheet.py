@@ -27,6 +27,11 @@ from medplain import review
 from medplain.check import check_faithfulness
 from medplain.render_english import render_english
 from medplain.schema import CarePlan, FollowUp, Medication
+from medplain.timing import (
+    classify_timing_provenance,
+    extract_medication_date_window,
+    medication_explicit_times,
+)
 
 _PATIENT_NAME = re.compile(r"^\s*(?:patient|name)\s*[:\-]\s*([^|\r\n]+)", re.I | re.M)
 _HEADER_HOSPITAL = re.compile(r"^\s*([A-Z][A-Z0-9 &.,'/-]{2,}?)(?:\s*/|$)")
@@ -198,8 +203,13 @@ def medicine_time_cells(medication: Medication) -> tuple[str, str, str, str] | N
     return cells[0], cells[1], cells[2], cells[3]
 
 
-def build_timetable(plan: CarePlan) -> list[dict[str, Any]]:
-    """Return the medicine schedule in the same shape used by patient clients."""
+def build_timetable(
+    plan: CarePlan,
+    *,
+    source_text: str = "",
+    fallback_start_date: str | None = None,
+) -> list[dict[str, Any]]:
+    """Return the medicine schedule with conservative timing provenance for patient clients."""
     entries = []
     for medication in plan.medications:
         cells = medicine_time_cells(medication)
@@ -218,6 +228,15 @@ def build_timetable(plan: CarePlan) -> list[dict[str, Any]]:
             if medication.duration_days is not None
             else ""
         )
+        explicit_times = medication_explicit_times(medication)
+        timing_source = classify_timing_provenance(medication.frequency, explicit_times, slots)
+        start_date, end_date = extract_medication_date_window(
+            medication.source_quote,
+            source_text,
+            medication.duration_days,
+            medication.duration_text,
+            fallback_start_date=fallback_start_date,
+        )
         entries.append(
             {
                 "medicine": medication.name,
@@ -225,6 +244,10 @@ def build_timetable(plan: CarePlan) -> list[dict[str, Any]]:
                 "frequency": medication.frequency or "",
                 "duration": duration,
                 "slots": slots,
+                "explicitTimes": explicit_times,
+                "timingSource": timing_source,
+                "startDate": start_date,
+                "endDate": end_date,
             }
         )
     return entries

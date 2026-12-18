@@ -65,6 +65,7 @@ class Medication(SourceQuotedModel):
     route: str | None = None
     with_food: bool | None = None
     plain_language_purpose: str | None = None
+    explicit_times: list[str] = Field(default_factory=list)
 
 
 class WarningItem(SourceQuotedModel):
@@ -98,4 +99,6 @@ class CarePlan(BaseModel):
     stop_medicines: list[QuotedText] = Field(default_factory=list)
     wound_care: list[QuotedText] = Field(default_factory=list)
     other_advice: list[QuotedText] = Field(default_factory=list)
+    allergies: list[QuotedText] = Field(default_factory=list)
+    restrictions: list[QuotedText] = Field(default_factory=list)
     continue_previous_medications: bool = False
