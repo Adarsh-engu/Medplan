@@ -68,7 +68,7 @@ _ACTIVITY_KEYWORD = re.compile(
     r"\b(?:walk(?:s|ed|ing)?|ambulation|mobilis(?:e|ed|ing|ation)|"
     r"mobiliz(?:e|ed|ing|ation)|exercise(?:s|d|ing)?|physiotherapy|stairs|"
     r"lift(?:ing)?|squat(?:s|ting)?|stand(?:s|ing)?|sit(?:s|ting)?|"
-    r"rest(?:s|ed|ing)?|sleep\s+position)\b",
+    r"take\s+(?:(?:a|some)\s+)?rest|rest\s+as\s+needed|sleep\s+position)\b",
     re.IGNORECASE,
 )
 _WORD = re.compile(r"[A-Za-z]+(?:['’][A-Za-z]+)*|\d+(?:\.\d+)?")

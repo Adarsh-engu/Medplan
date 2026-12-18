@@ -13,5 +13,6 @@ reviews.jsonl.tmp
 med.rar
 samples/
 dev_predictions.jsonl
+dev_predictions_stops.jsonl
 webui.patch.txt
 truth_subset.jsonl

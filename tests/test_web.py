@@ -14,6 +14,7 @@ from fastapi.testclient import TestClient
 import medplain.web as web
 from medplain import review
 from medplain.check import FaithfulnessReport
+from medplain.fridge_sheet import build_timetable
 from medplain.model import ModelAttempt
 from medplain.planner import NeedsReview
 from medplain.schema import CarePlan
@@ -428,6 +429,51 @@ def test_plan_api_returns_bilingual_artifacts_and_timetable(monkeypatch):
         "telugu_plan": "Metformin 500 mg రోజుకు రెండుసార్లు తీసుకోండి.",
         "timetable": result.timetable,
         "fridge_sheet": "data:application/pdf;base64,JVBERi0xLjQ=",
+    }
+
+
+def test_plan_api_keeps_as_needed_dose_visible_in_timetable(monkeypatch):
+    source_text = "Tab. Rescue 100 mg as needed."
+    plan = CarePlan.model_validate(
+        {
+            "diagnosis_summary": {"text": "Synthetic", "source_quote": source_text},
+            "medications": [
+                {
+                    "name": "Rescue",
+                    "dose": "100 mg",
+                    "frequency": "as needed",
+                    "source_quote": source_text,
+                }
+            ],
+            "warnings": [],
+            "follow_ups": [],
+            "lifestyle_advice": [],
+        },
+        context={"source_text": source_text},
+    )
+    result = _result()
+    result.timetable = build_timetable(plan)
+    monkeypatch.setattr(web, "run_pipeline", lambda source_text, translate: result)
+
+    response = TestClient(app).post(
+        "/api/plan",
+        headers={"Origin": "http://192.168.1.25:8081"},
+        json={
+            "language": "en",
+            "diagnosis": "Synthetic",
+            "discharge_summary": source_text,
+        },
+    )
+
+    assert response.status_code == 200
+    medicine = response.json()["timetable"][0]
+    assert medicine["medicine"] == "Rescue"
+    assert medicine["dose"] == "100 mg"
+    assert medicine["slots"] == {
+        "morning": "",
+        "afternoon": "",
+        "night": "",
+        "asNeeded": "100 mg",
     }
 
 

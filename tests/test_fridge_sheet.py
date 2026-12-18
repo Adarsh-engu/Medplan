@@ -71,9 +71,9 @@ def test_time_table_dose_cells_follow_supported_frequency_mapping() -> None:
         ("twice daily", ("100 mg", "", "100 mg", "")),
         ("TDS", ("100 mg", "100 mg", "100 mg", "")),
         ("three times daily", ("100 mg", "100 mg", "100 mg", "")),
-        ("SOS", None),
-        ("as needed", None),
-        ("once daily as needed", None),
+        ("SOS", ("", "", "", "100 mg")),
+        ("as needed", ("", "", "", "100 mg")),
+        ("once daily as needed", ("", "", "", "100 mg")),
         ("HS", ("", "", "100 mg", "")),
     ):
         plan, _ = _plan_with_medicines()
@@ -91,15 +91,177 @@ def test_unknown_frequency_is_not_mapped_to_a_guessed_time() -> None:
     assert medicine_time_cells(medication) is None
 
 
-def test_as_needed_medicine_has_its_own_entry_not_a_time_slot() -> None:
+def test_build_timetable_keeps_names_and_maps_time_and_as_needed_slots() -> None:
+    plan, _ = _plan_with_medicines()
+    medication = plan.medications[0]
+    twice_daily = medication.model_copy(
+        update={"name": "Metformin", "frequency": "twice daily"}
+    )
+    as_needed = medication.model_copy(
+        update={"name": "Rescue medicine", "frequency": "once daily as needed"}
+    )
+
+    rows = build_timetable(plan.model_copy(update={"medications": [twice_daily, as_needed]}))
+    twice_slots = rows[0]["slots"]
+    as_needed_slots = rows[1]["slots"]
+
+    assert rows[0]["medicine"] == twice_daily.name
+    assert twice_slots == {
+        "morning": "100 mg",
+        "afternoon": "",
+        "night": "100 mg",
+        "asNeeded": "",
+    }
+    assert rows[1]["medicine"] == as_needed.name
+    assert rows[1]["dose"] == "100 mg"
+    assert as_needed_slots == {
+        "morning": "",
+        "afternoon": "",
+        "night": "",
+        "asNeeded": "100 mg",
+    }
+
+
+def test_four_medicine_story_contains_names_and_doses_in_latin_cells() -> None:
+    plan, source = _plan_with_medicines(4)
+    story = _make_story(
+        plan,
+        source,
+        "H2S-SYNTHETIC",
+        date(2026, 12, 13),
+        include_telugu=True,
+        cell_padding=0.7,
+    )
+    content = []
+    for element in story:
+        if isinstance(element, Paragraph):
+            content.append(element.getPlainText())
+        elif isinstance(element, Table):
+            content.extend(
+                cell.getPlainText()
+                for row in element._cellvalues
+                for cell in row
+                if isinstance(cell, Paragraph)
+            )
+    story_text = "\n".join(content)
+
+    assert fridge_sheet._styles()["cell"].fontName == "Helvetica"
+    assert fridge_sheet._styles()["cell_center"].fontName == "Helvetica"
+    assert fridge_sheet._styles()["table_header"].fontName == "Helvetica-Bold"
+    table = next(element for element in story if isinstance(element, Table))
+    headers = [cell.getPlainText() for cell in table._cellvalues[0]]
+    assert "Medicine" in headers[0]
+    assert "Morning" in headers[1]
+    for medication in plan.medications:
+        assert medication.name in story_text
+        assert medication.dose in story_text
+
+
+def test_single_tablet_dose_is_singular_in_fridge_story() -> None:
+    plan, source = _plan_with_medicines()
+    medication = plan.medications[0].model_copy(
+        update={"name": "Iron", "dose": "1 tablets"}
+    )
+    story = _make_story(
+        plan.model_copy(update={"medications": [medication]}),
+        source,
+        "H2S-SYNTHETIC",
+        date(2026, 12, 13),
+        include_telugu=True,
+        cell_padding=0.7,
+    )
+    table = next(element for element in story if isinstance(element, Table))
+    story_text = "\n".join(
+        cell.getPlainText()
+        for row in table._cellvalues
+        for cell in row
+        if isinstance(cell, Paragraph)
+    )
+
+    assert "1 tablet" in story_text
+    assert "1 tablets" not in story_text
+
+
+def test_follow_up_heading_stays_with_its_entries_and_bilingual_heading_renders() -> None:
+    plan, source = _plan_with_medicines()
+    follow_ups = [
+        SimpleNamespace(
+            instruction="Review with Cardiology OPD on 2026-12-30.",
+            when="2026-12-30",
+            bring=[],
+        ),
+        SimpleNamespace(
+            instruction="Review at Medicine clinic on 2027-01-03.",
+            when="2027-01-03",
+            bring=[],
+        ),
+    ]
+    story = _make_story(
+        plan.model_copy(update={"follow_ups": follow_ups}),
+        source,
+        "H2S-SYNTHETIC",
+        date(2026, 12, 13),
+        include_telugu=True,
+        cell_padding=0.7,
+    )
+    follow_up_heading = next(
+        element
+        for element in story
+        if isinstance(element, Paragraph) and "Follow-up visits" in element.getPlainText()
+    )
+    rendered = "\n".join(
+        element.getPlainText() for element in story if isinstance(element, Paragraph)
+    )
+
+    assert follow_up_heading.keepWithNext
+    assert "తదుపరి సందర్శనలు" in follow_up_heading.text
+    assert "2026-12-30 - Review with Cardiology OPD" in rendered
+    assert "2027-01-03 - Review at Medicine clinic" in rendered
+
+
+def test_unknown_frequency_is_printed_instead_of_hidden() -> None:
+    plan, source = _plan_with_medicines()
+    medication = plan.medications[0].model_copy(
+        update={"frequency": "every morning"}
+    )
+    row = build_timetable(plan.model_copy(update={"medications": [medication]}))[0]
+
+    assert row["medicine"] == medication.name
+    assert row["dose"] == medication.dose
+    assert row["frequency"] == "every morning"
+
+    story = _make_story(
+        plan.model_copy(update={"medications": [medication]}),
+        source,
+        "H2S-SYNTHETIC",
+        date(2026, 12, 13),
+        include_telugu=False,
+        cell_padding=0.7,
+    )
+    table_text = "\n".join(
+        cell.getPlainText()
+        for element in story
+        if isinstance(element, Table)
+        for row in element._cellvalues
+        for cell in row
+        if isinstance(cell, Paragraph)
+    )
+    assert "Frequency as written: every morning." in table_text
+
+
+def test_as_needed_medicine_has_pdf_group_and_web_slot() -> None:
     plan, source = _plan_with_medicines()
     medication = plan.medications[0].model_copy(
         update={"frequency": "once daily as needed"}
     )
     plan = plan.model_copy(update={"medications": [medication]})
+    cells = medicine_time_cells(medication)
 
-    assert medicine_time_cells(medication) is None
-    assert build_timetable(plan)[0]["slots"] is None
+    assert cells == ("", "", "", "100 mg")
+    assert build_timetable(plan)[0]["slots"]["asNeeded"] == "100 mg"
+    assert build_timetable(plan)[0]["slots"]["morning"] == ""
+    assert build_timetable(plan)[0]["slots"]["afternoon"] == ""
+    assert build_timetable(plan)[0]["slots"]["night"] == ""
 
     story = _make_story(
         plan,
@@ -112,8 +274,19 @@ def test_as_needed_medicine_has_its_own_entry_not_a_time_slot() -> None:
     paragraphs = "\n".join(
         element.getPlainText() for element in story if isinstance(element, Paragraph)
     )
-    assert "As-needed medicines / అవసరమైనప్పుడు" in paragraphs
+    assert "అవసరమైనప్పుడు మందులు / As-needed medicines" in paragraphs
     assert "Medicine1" in paragraphs
+    assert (
+        "Times are a display aid; the prescription's own wording is authoritative."
+        in paragraphs
+    )
+    display_aid = next(
+        element
+        for element in story
+        if isinstance(element, Paragraph)
+        and "Times are a display aid" in element.getPlainText()
+    )
+    assert display_aid.style.fontName == "Helvetica"
 
 
 def test_follow_up_line_uses_the_clinic_after_a_dash() -> None:
@@ -161,15 +334,16 @@ def test_two_warnings_render_as_separate_telugu_bullets() -> None:
         cell_padding=0.7,
     )
     warning_table = next(
-        element for element in story if isinstance(element, Table) and len(element._cellvalues) == 4
+        element for element in story if isinstance(element, Table) and len(element._cellvalues) == 3
     )
-    telugu_heading = warning_table._cellvalues[2][0]
-    telugu_bullets = warning_table._cellvalues[3][0]
+    bilingual_heading = warning_table._cellvalues[0][0]
+    telugu_bullets = warning_table._cellvalues[2][0]
 
-    assert isinstance(telugu_heading, Paragraph)
-    assert telugu_heading.text == "తెలుగు: ఈ లక్షణాలు ఉంటే వెంటనే ఆసుపత్రికి వెళ్లండి:"
+    assert isinstance(bilingual_heading, Paragraph)
+    assert "వెంటనే ఆసుపత్రికి వెళ్లండి" in bilingual_heading.text
+    assert "Go to hospital straight away if:" in bilingual_heading.text
     assert isinstance(telugu_bullets, Paragraph)
-    assert telugu_bullets.text == "• ఛాతీ నొప్పి<br/>• జ్వరం"
+    assert telugu_bullets.text == "తెలుగు: • ఛాతీ నొప్పి<br/>• జ్వరం"
 
 
 def test_telugu_warning_keeps_source_numbers_in_latin_script() -> None:

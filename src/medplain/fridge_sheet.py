@@ -168,6 +168,17 @@ def _escape(value: str) -> str:
     return html.escape(value, quote=False)
 
 
+def _bilingual_label(telugu: str, english: str) -> str:
+    return (
+        f"<font name='MedplainTeluguBold'>{_escape(telugu)}</font> / "
+        f"{_escape(english)}"
+    )
+
+
+def _display_dose(value: str | None) -> str:
+    return re.sub(r"\b1\s+tablets\b", "1 tablet", value or "", flags=re.IGNORECASE)
+
+
 def _frequency_columns(frequency: str | None) -> tuple[int, ...] | None:
     if not frequency:
         return None
@@ -178,9 +189,9 @@ def _frequency_columns(frequency: str | None) -> tuple[int, ...] | None:
 
 
 def medicine_time_cells(medication: Medication) -> tuple[str, str, str, str] | None:
-    """Return fixed-time dose cells, or None when no time slot should be implied."""
+    """Return Morning/Afternoon/Night/As-needed cells, or None when unmapped."""
     columns = _frequency_columns(medication.frequency)
-    if columns is None or columns == (3,):
+    if columns is None:
         return None
     dose = medication.dose or "—"
     cells = tuple(dose if index in columns else "" for index in range(4))
@@ -298,13 +309,13 @@ def _medicine_row(
 ) -> tuple[Any, ...]:
     direction_en, direction_te = _how_to_take(medication)
     name = f"<b>{_escape(medication.name)}</b>"
-    details = f"{name}<br/><font size='9'>{_escape(direction_en)}</font>"
+    details = f"{name}<br/>{_escape(direction_en)}"
     if include_telugu:
         details += f"<br/><font name='MedplainTelugu' size='10'>{_escape(direction_te)}</font>"
     row: list[Any] = [Paragraph(details, styles["cell"])]
     cells = medicine_time_cells(medication) or ("", "", "", "")
     row.extend(
-        Paragraph(_escape(cell), styles["cell_center"])
+        Paragraph(_escape(_display_dose(cell)), styles["cell_center"])
         for cell in cells[: len(_TIMING_COLUMNS)]
     )
     return tuple(row)
@@ -336,13 +347,13 @@ def _follow_up_line(item: FollowUp) -> str:
 
 
 def _styles() -> dict[str, ParagraphStyle]:
-    regular, bold = _register_fonts()
+    regular, _ = _register_fonts()
     base = getSampleStyleSheet()
     return {
         "title": ParagraphStyle(
             "FridgeTitle",
             parent=base["Title"],
-            fontName=bold,
+            fontName="Helvetica-Bold",
             fontSize=20,
             leading=23,
             textColor=_INK,
@@ -352,7 +363,7 @@ def _styles() -> dict[str, ParagraphStyle]:
         "subtitle": ParagraphStyle(
             "FridgeSubtitle",
             parent=base["Normal"],
-            fontName=regular,
+            fontName="Helvetica",
             fontSize=10,
             leading=12,
             textColor=_MUTED,
@@ -361,7 +372,7 @@ def _styles() -> dict[str, ParagraphStyle]:
         "heading": ParagraphStyle(
             "FridgeHeading",
             parent=base["Heading2"],
-            fontName=bold,
+            fontName="Helvetica-Bold",
             fontSize=12,
             leading=14,
             textColor=_INK,
@@ -371,7 +382,7 @@ def _styles() -> dict[str, ParagraphStyle]:
         "cell": ParagraphStyle(
             "FridgeCell",
             parent=base["BodyText"],
-            fontName=regular,
+            fontName="Helvetica",
             fontSize=10,
             leading=12,
             textColor=_INK,
@@ -381,7 +392,7 @@ def _styles() -> dict[str, ParagraphStyle]:
         "cell_center": ParagraphStyle(
             "FridgeCellCentered",
             parent=base["BodyText"],
-            fontName=regular,
+            fontName="Helvetica",
             fontSize=10,
             leading=12,
             textColor=_INK,
@@ -391,7 +402,7 @@ def _styles() -> dict[str, ParagraphStyle]:
         "table_header": ParagraphStyle(
             "FridgeTableHeader",
             parent=base["BodyText"],
-            fontName=bold,
+            fontName="Helvetica-Bold",
             fontSize=10,
             leading=12,
             textColor=_INK,
@@ -400,7 +411,7 @@ def _styles() -> dict[str, ParagraphStyle]:
         "warning_title": ParagraphStyle(
             "FridgeWarningTitle",
             parent=base["Heading2"],
-            fontName=bold,
+            fontName="Helvetica-Bold",
             fontSize=14,
             leading=15,
             textColor=_WARNING_BORDER,
@@ -409,7 +420,7 @@ def _styles() -> dict[str, ParagraphStyle]:
         "warning": ParagraphStyle(
             "FridgeWarning",
             parent=base["BodyText"],
-            fontName=regular,
+            fontName="Helvetica",
             fontSize=14,
             leading=15,
             textColor=_INK,
@@ -424,19 +435,10 @@ def _styles() -> dict[str, ParagraphStyle]:
             textColor=_INK,
             spaceAfter=3,
         ),
-        "warning_title_te": ParagraphStyle(
-            "FridgeWarningTitleTelugu",
-            parent=base["Heading2"],
-            fontName=regular,
-            fontSize=14,
-            leading=15,
-            textColor=_WARNING_BORDER,
-            spaceAfter=2,
-        ),
         "small": ParagraphStyle(
             "FridgeSmall",
             parent=base["BodyText"],
-            fontName=regular,
+            fontName="Helvetica",
             fontSize=10,
             leading=12,
             textColor=_INK,
@@ -457,26 +459,37 @@ def _make_story(
     styles = _styles()
     patient, hospital = _patient_and_hospital(source_text)
     story: list[Any] = [
-        Paragraph("Keep this on your fridge", styles["title"]),
+        Paragraph(
+            _bilingual_label("మీ రిఫ్రిజిరేటర్‌పై ఉంచండి", "Keep this on your fridge"),
+            styles["title"],
+        ),
         Paragraph(
             " &nbsp;·&nbsp; ".join(
-                value for value in (patient, hospital, "మీ రిఫ్రిజిరేటర్‌పై ఉంచండి") if value
+                value for value in (patient, hospital) if value
             )
-            or "Family medicine schedule",
+            or (
+                "<font name='MedplainTelugu'>కుటుంబ మందుల ప్రణాళిక</font> "
+                "/ Family medicine schedule"
+            ),
             styles["subtitle"],
         ),
     ]
     if review_attribution:
         story.append(Paragraph(_escape(review_attribution), styles["small"]))
 
-    story.append(Paragraph("Medicine schedule / మందుల సమయాలు", styles["heading"]))
+    story.append(
+        Paragraph(_bilingual_label("మందుల సమయాలు", "Medicine schedule"), styles["heading"])
+    )
     if plan.medications:
         header = [
-            Paragraph("Medicine / మందు", styles["table_header"]),
+            Paragraph(
+                "<font name='MedplainTeluguBold'>మందు</font><br/>Medicine",
+                styles["table_header"],
+            ),
             *(
                 Paragraph(
-                    f"{_escape(heading)}<br/><font name='MedplainTelugu'>"
-                    f"{_TIME_HEADINGS_TE[index]}</font>",
+                    f"<font name='MedplainTeluguBold'>{_TIME_HEADINGS_TE[index]}</font>"
+                    f"<br/>{_escape(heading)}",
                     styles["table_header"],
                 )
                 for index, heading in enumerate(_TIMING_COLUMNS)
@@ -491,11 +504,19 @@ def _make_story(
                 as_needed.append(medication)
             elif columns is None:
                 direction_en, direction_te = _how_to_take(medication)
+                frequency_text = (
+                    f" Frequency as written: {_escape(medication.frequency)}."
+                    if medication.frequency
+                    else ""
+                )
                 ask_doctor.append(
                     f"<b>{_escape(medication.name)}</b> "
-                    f"{_escape(medication.dose or '—')} — {_escape(direction_en)}"
+                    f"{_escape(_display_dose(medication.dose) or '—')} — "
+                    f"{_escape(direction_en)}"
+                    f"{frequency_text}"
                     + (
-                        f"<br/><font name='MedplainTelugu'>{_escape(direction_te)}</font>"
+                        f"<br/><font name='MedplainTelugu' size='10'>"
+                        f"{_escape(direction_te)}</font>"
                         if include_telugu
                         else ""
                     )
@@ -507,7 +528,9 @@ def _make_story(
                 rows.append(
                     [
                         Paragraph(
-                            "<b>Ask the doctor:</b> " + medication_details,
+                            "<b><font name='MedplainTeluguBold'>వైద్యుడిని అడగండి</font> "
+                            "/ Ask the doctor:</b> "
+                            + medication_details,
                             styles["cell"],
                         ),
                         *(
@@ -533,26 +556,44 @@ def _make_story(
                         ("RIGHTPADDING", (0, 0), (-1, -1), cell_padding),
                         ("TOPPADDING", (0, 0), (-1, -1), cell_padding),
                         ("BOTTOMPADDING", (0, 0), (-1, -1), cell_padding),
-                        ("BACKGROUND", (-1, 1), (-1, -1), _PALE_BLUE),
                     ]
                 )
             )
             story.append(table)
         if as_needed:
-            story.append(Paragraph("As-needed medicines / అవసరమైనప్పుడు", styles["heading"]))
+            story.append(
+                Paragraph(
+                    _bilingual_label("అవసరమైనప్పుడు మందులు", "As-needed medicines"),
+                    styles["heading"],
+                )
+            )
             for medication in as_needed:
                 direction_en, direction_te = _how_to_take(medication)
                 details = (
                     f"<b>{_escape(medication.name)}</b> "
-                    f"{_escape(medication.dose or '—')} — {_escape(direction_en)}"
+                    f"{_escape(_display_dose(medication.dose) or '—')} — "
+                    f"{_escape(direction_en)}"
                 )
                 if include_telugu:
                     details += (
-                        f"<br/><font name='MedplainTelugu'>{_escape(direction_te)}</font>"
+                        f"<br/><font name='MedplainTelugu' size='10'>"
+                        f"{_escape(direction_te)}</font>"
                     )
                 story.append(Paragraph(details, styles["cell"]))
     else:
-        story.append(Paragraph("No discharge medicines listed.", styles["small"]))
+        story.append(
+            Paragraph(
+                _bilingual_label("డిశ్చార్జ్ మందులు లేవు", "No discharge medicines listed."),
+                styles["small"],
+            )
+        )
+
+    story.append(
+        Paragraph(
+            "Times are a display aid; the prescription's own wording is authoritative.",
+            styles["small"],
+        )
+    )
 
     stopped = [
         re.sub(
@@ -568,7 +609,8 @@ def _make_story(
             [
                 Spacer(1, 3),
                 Paragraph(
-                    f"<b>Stop these:</b> {_escape('; '.join(stopped))}",
+                    f"<b><font name='MedplainTeluguBold'>ఆపండి</font> / Stop these:</b> "
+                    f"{_escape('; '.join(stopped))}",
                     styles["small"],
                 ),
             ]
@@ -576,8 +618,9 @@ def _make_story(
     if plan.continue_previous_medications:
         story.append(
             Paragraph(
-                "Continue the medicines you were already taking as before. "
-                "/ ఇప్పటికే వాడుతున్న మందులను మునుపటిలాగే కొనసాగించండి.",
+                "<font name='MedplainTelugu'>"
+                "ఇప్పటికే వాడుతున్న మందులను మునుపటిలాగే కొనసాగించండి.</font> "
+                "/ Continue the medicines you were already taking as before.",
                 styles["small"],
             )
         )
@@ -585,23 +628,27 @@ def _make_story(
     warnings = [item.text for item in plan.warnings if not item.diagnostic]
     if warnings:
         warning_rows: list[list[Any]] = [
-            [Paragraph("Go to hospital straight away if:", styles["warning_title"])]
+            [
+                Paragraph(
+                    _bilingual_label(
+                        "వెంటనే ఆసుపత్రికి వెళ్లండి",
+                        "Go to hospital straight away if:",
+                    ),
+                    styles["warning_title"],
+                )
+            ]
         ]
         english_warning_text = "<br/>".join("• " + _escape(warning) for warning in warnings)
-        warning_rows.append([Paragraph(english_warning_text, styles["warning"])])
+        warning_rows.append(
+            [Paragraph("English: " + english_warning_text, styles["warning"])]
+        )
         if include_telugu:
-            warning_rows.append(
-                [
-                    Paragraph(
-                        "తెలుగు: ఈ లక్షణాలు ఉంటే వెంటనే ఆసుపత్రికి వెళ్లండి:",
-                        styles["warning_title_te"],
-                    )
-                ]
-            )
             telugu_warning_text = "<br/>".join(
                 "• " + _escape(_warning_translation(warning)) for warning in warnings
             )
-            warning_rows.append([Paragraph(telugu_warning_text, styles["warning_te"])])
+            warning_rows.append(
+                [Paragraph("తెలుగు: " + telugu_warning_text, styles["warning_te"])]
+            )
         warning_table = Table(
             warning_rows,
             colWidths=[A4[0] - 24 * mm],
@@ -612,6 +659,7 @@ def _make_story(
                 [
                     ("BOX", (0, 0), (-1, -1), 1.3, _WARNING_BORDER),
                     ("BACKGROUND", (0, 0), (-1, -1), _WARNING_BG),
+                    ("VALIGN", (0, 0), (-1, -1), "TOP"),
                     ("LEFTPADDING", (0, 0), (-1, -1), 7),
                     ("RIGHTPADDING", (0, 0), (-1, -1), 7),
                     ("TOPPADDING", (0, 0), (-1, -1), 2),
@@ -622,7 +670,12 @@ def _make_story(
         story.extend([Spacer(1, 5), warning_table])
 
     if plan.follow_ups:
-        story.append(Paragraph("Follow-up visits", styles["heading"]))
+        follow_up_heading = Paragraph(
+            _bilingual_label("తదుపరి సందర్శనలు", "Follow-up visits"),
+            styles["heading"],
+        )
+        follow_up_heading.keepWithNext = 1
+        story.append(follow_up_heading)
         for item in plan.follow_ups:
             story.append(Paragraph("• " + _escape(_follow_up_line(item)), styles["small"]))
 
