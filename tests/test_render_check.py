@@ -162,6 +162,106 @@ def test_missing_warning_flags_unused_safety_sentence() -> None:
     assert report.unused_segments[0].text == "Call your clinician for persistent vomiting."
 
 
+def test_bulleted_diet_quote_counts_toward_coverage_and_safety() -> None:
+    source = (
+        "Type 2 diabetes mellitus.\n"
+        "DISCHARGE MEDICATIONS:\nTab X 500 mg once daily.\n"
+        "DIET:\n• Avoid sugary drinks."
+    )
+    plan = CarePlan.model_validate(
+        {
+            "diagnosis_summary": {
+                "text": "Type 2 diabetes mellitus.",
+                "source_quote": "Type 2 diabetes mellitus.",
+            },
+            "medications": [
+                {
+                    "name": "X",
+                    "dose": "500 mg",
+                    "frequency": "once daily",
+                    "source_quote": "Tab X 500 mg once daily.",
+                }
+            ],
+            "warnings": [],
+            "follow_ups": [],
+            "lifestyle_advice": [],
+            "diet": [
+                {"text": "Avoid sugary drinks.", "source_quote": "Avoid sugary drinks."}
+            ],
+        },
+        context={"source_text": source},
+    )
+
+    report = check_faithfulness(plan, render_english(plan), source)
+
+    assert report.verified
+    assert report.coverage_summary == "Coverage: 2/2 instruction-bearing source segments used"
+    assert report.unused_safety_segments == ()
+
+
+def test_source_food_abbreviations_support_rendered_with_food() -> None:
+    source = "Type 2 diabetes mellitus.\nTab. X 500 mg PC x 5 days."
+    plan = CarePlan.model_validate(
+        {
+            "diagnosis_summary": {
+                "text": "Type 2 diabetes mellitus.",
+                "source_quote": "Type 2 diabetes mellitus.",
+            },
+            "medications": [
+                {
+                    "name": "X",
+                    "dose": "500 mg",
+                    "with_food": True,
+                    "source_quote": "Tab. X 500 mg PC x 5 days.",
+                }
+            ],
+            "warnings": [],
+            "follow_ups": [],
+            "lifestyle_advice": [],
+        },
+        context={"source_text": source},
+    )
+
+    report = check_faithfulness(plan, render_english(plan), source)
+
+    assert report.verified
+    assert report.unverified_tokens == ()
+
+
+def test_food_wording_exception_does_not_allow_empty_stomach_advice() -> None:
+    source = "Type 2 diabetes mellitus.\nTab. X 500 mg PC x 5 days."
+    plan = CarePlan.model_validate(
+        {
+            "diagnosis_summary": {
+                "text": "Type 2 diabetes mellitus.",
+                "source_quote": "Type 2 diabetes mellitus.",
+            },
+            "medications": [
+                {
+                    "name": "X",
+                    "dose": "500 mg",
+                    "with_food": True,
+                    "source_quote": "Tab. X 500 mg PC x 5 days.",
+                }
+            ],
+            "warnings": [],
+            "follow_ups": [],
+            "lifestyle_advice": [
+                {
+                    "text": "Take on an empty stomach.",
+                    "source_quote": "Tab. X 500 mg PC x 5 days.",
+                }
+            ],
+        },
+        context={"source_text": source},
+    )
+
+    report = check_faithfulness(plan, render_english(plan), source)
+
+    assert not report.verified
+    assert report.unverified_tokens == ("Take on an empty stomach.",)
+
+
 def test_coverage_excludes_diagnosis_and_history_segments() -> None:
     source = (
         "Patient history: a fictional remote condition.\n"

@@ -17,6 +17,11 @@ from medplain.schema import CarePlan
 from medplain.submit import _DATE_CANDIDATE, _date_as_iso
 
 _NUMBER_PATTERN = re.compile(r"\d+(?:[.,:/-]\d+)*")
+_LEADING_BULLETS = re.compile(r"^\s*[•\-*·]+\s*")
+_SOURCE_FOOD_PHRASE = re.compile(
+    r"\b(?:with\s+food|after\s+food|before\s+food|empty\s+stomach|pc|ac)\b",
+    re.IGNORECASE,
+)
 _NUMBER_WORDS = {
     "1": "one",
     "2": "two",
@@ -103,6 +108,11 @@ class FaithfulnessReport:
 
 def _normalize(value: str) -> str:
     return " ".join(value.casefold().split())
+
+
+def _normalize_segment_text(value: str) -> str:
+    lines = [_LEADING_BULLETS.sub("", line) for line in value.splitlines()]
+    return " ".join(" ".join(lines).split())
 
 
 def _word_stem(token: str) -> str:
@@ -203,7 +213,9 @@ def check_faithfulness(
                 unverified.append(medication.frequency)
         if medication.route is not None:
             verify(medication.route, medication.source_quote)
-        if medication.with_food is True:
+        if medication.with_food is True and not _SOURCE_FOOD_PHRASE.search(
+            medication.source_quote
+        ):
             verify("with food", medication.source_quote)
         elif medication.with_food is False:
             verify("without food", medication.source_quote)
@@ -273,6 +285,8 @@ def check_faithfulness(
         *(warning.source_quote for warning in plan.warnings if not warning.diagnostic),
         *(follow_up.source_quote for follow_up in plan.follow_ups),
         *(instruction.source_quote for instruction in plan.instructions),
+        *(advice.source_quote for advice in plan.lifestyle_advice),
+        *(diet.source_quote for diet in plan.diet),
         *(condition.source_quote for condition in plan.condition_on_discharge),
         *(item.source_quote for item in plan.stop_medicines),
         *(item.source_quote for item in plan.wound_care),
@@ -283,9 +297,26 @@ def check_faithfulness(
 
     def mark_quote_used(quote: str, target: set[str]) -> None:
         quote_start = source_text.find(quote)
+        normalized_quote = _normalize_segment_text(quote)
+        normalized_matches = [
+            segment
+            for segment in segments
+            if normalized_quote
+            and _normalize_segment_text(segment.text) == normalized_quote
+        ]
         if quote_start < 0:
+            if normalized_matches:
+                target.add(normalized_matches[0].id)
             return
         quote_end = quote_start + len(quote)
+        matching_overlaps = [
+            segment
+            for segment in normalized_matches
+            if quote_start < segment.end and segment.start < quote_end
+        ]
+        if matching_overlaps:
+            target.update(segment.id for segment in matching_overlaps)
+            return
         for segment in segments:
             if quote_start < segment.end and segment.start < quote_end:
                 target.add(segment.id)
