@@ -188,6 +188,7 @@ class RunResult:
     verified: bool = False
     reasons: list[str] = field(default_factory=list)
     panels: list[Panel] = field(default_factory=list)
+    internal_diagnostics: list[str] = field(default_factory=list)
     plan_json: str = ""
     raw_model_output: str = ""
     backend: str = ""
@@ -732,6 +733,9 @@ async def run_form(request: Request) -> Response:
                 result.plan_json,
                 context={"source_text": text},
             )
+            result.internal_diagnostics = [
+                warning.text for warning in plan.warnings if warning.diagnostic
+            ]
             result.assignment_token = secrets.token_urlsafe(24)
             _ASSIGNABLE_WEB_RUNS[result.assignment_token] = _PendingWebRun(
                 result,

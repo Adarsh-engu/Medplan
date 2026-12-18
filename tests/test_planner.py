@@ -768,7 +768,7 @@ def test_medication_without_dose_needs_allowed_form_and_diagnostic_stays_out_of_
     ]
     assert all(warning.diagnostic for warning in result.warnings)
     assert all(warning.diagnostic for warning in diagnostic_warnings)
-    assert all("diagnostic" not in warning for warning in result.model_dump()["warnings"])
+    assert all(warning["diagnostic"] for warning in result.model_dump()["warnings"])
     assert "- Combivent: Take every 4 hours." in render_english(result)
     rendered = render_english(result) + render_telugu(result)
     assert "None" not in rendered

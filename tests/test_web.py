@@ -344,6 +344,42 @@ def test_run_accepts_a_pasted_summary_with_no_file(monkeypatch):
     assert "VERIFIED" in response.text
 
 
+def test_run_separates_reloaded_diagnostics_from_patient_advice(monkeypatch):
+    source_text = "Patient: synthetic"
+    diagnostic_text = "Medication X has no parseable frequency."
+    plan = CarePlan.model_validate(
+        {
+            "diagnosis_summary": {
+                "text": "synthetic",
+                "source_quote": source_text,
+            },
+            "medications": [],
+            "warnings": [
+                {
+                    "text": diagnostic_text,
+                    "source_quote": source_text,
+                    "diagnostic": True,
+                }
+            ],
+            "follow_ups": [],
+            "lifestyle_advice": [],
+        },
+        context={"source_text": source_text},
+    )
+    result = _result()
+    result.plan_json = plan.model_dump_json()
+    monkeypatch.setattr(web, "run_pipeline", lambda source_text, translate: result)
+
+    client = TestClient(app)
+    _login(client)
+    response = _post(client)
+
+    assert response.status_code == 200
+    assert '<details class="internal-diagnostics">' in response.text
+    assert "Internal diagnostics (not patient advice)" in response.text
+    assert diagnostic_text in response.text
+
+
 def test_run_requires_some_text():
     client = TestClient(app)
     _login(client)

@@ -448,6 +448,15 @@
   </div>
   {% endif %}
 
+  {% if result.internal_diagnostics %}
+  <details class="internal-diagnostics">
+    <summary>Internal diagnostics (not patient advice)<span class="count">INTERNAL</span></summary>
+    <div class="disclosure-body">
+      <ul>{% for diagnostic in result.internal_diagnostics %}<li>{{ diagnostic }}</li>{% endfor %}</ul>
+    </div>
+  </details>
+  {% endif %}
+
   {% if result.review_required %}
   <section class="gate" id="gate" aria-labelledby="gate-title">
     <div class="gate__head">

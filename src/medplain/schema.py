@@ -71,7 +71,7 @@ class WarningItem(SourceQuotedModel):
     """A warning or symptom requiring attention."""
 
     text: str = Field(min_length=1)
-    diagnostic: bool = Field(default=False, exclude=True)
+    diagnostic: bool = False
 
 
 class FollowUp(SourceQuotedModel):

@@ -157,6 +157,79 @@ def test_four_medicine_story_contains_names_and_doses_in_latin_cells() -> None:
         assert medication.dose in story_text
 
 
+def test_reloaded_frequency_diagnostic_stays_internal_in_all_patient_renders() -> None:
+    from medplain.render_english import render_english
+    from medplain.render_telugu import render_telugu
+
+    summary = (
+        "Synthetic diagnosis.\n"
+        "DISCHARGE MEDICATIONS:\nCholecalciferol (Vit D3) 1000 IU."
+    )
+    medication_quote = "Cholecalciferol (Vit D3) 1000 IU."
+    diagnostic_text = (
+        "Medication Cholecalciferol (Vit D3) in source segment S31 "
+        "has no parseable frequency."
+    )
+    plan = CarePlan.model_validate(
+        {
+            "diagnosis_summary": {
+                "text": "Synthetic diagnosis.",
+                "source_quote": "Synthetic diagnosis.",
+            },
+            "medications": [
+                {
+                    "name": "Cholecalciferol (Vit D3)",
+                    "dose": "1000 IU",
+                    "frequency": None,
+                    "source_quote": medication_quote,
+                }
+            ],
+            "warnings": [
+                {
+                    "text": diagnostic_text,
+                    "source_quote": medication_quote,
+                    "diagnostic": True,
+                }
+            ],
+            "follow_ups": [],
+            "lifestyle_advice": [],
+        },
+        context={"source_text": summary},
+    )
+    reloaded = CarePlan.model_validate_json(
+        plan.model_dump_json(),
+        context={"source_text": summary},
+    )
+    story = _make_story(
+        reloaded,
+        summary,
+        "H2S-SYNTHETIC",
+        date(2026, 12, 18),
+        include_telugu=True,
+        cell_padding=0.7,
+    )
+    story_text = "\n".join(
+        [
+            element.getPlainText()
+            for element in story
+            if isinstance(element, Paragraph)
+        ]
+        + [
+            cell.getPlainText()
+            for element in story
+            if isinstance(element, Table)
+            for row in element._cellvalues
+            for cell in row
+            if isinstance(cell, Paragraph)
+        ]
+    )
+
+    assert reloaded.warnings[0].diagnostic
+    assert diagnostic_text not in render_english(reloaded)
+    assert diagnostic_text not in render_telugu(reloaded)
+    assert diagnostic_text not in story_text
+
+
 def test_single_tablet_dose_is_singular_in_fridge_story() -> None:
     plan, source = _plan_with_medicines()
     medication = plan.medications[0].model_copy(
