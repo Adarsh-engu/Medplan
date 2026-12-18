@@ -1,23 +1,25 @@
 import { Platform, StyleSheet, Text, View } from 'react-native';
 
 import { Card, PatientScreen, PlanHeld, colors, textStyles } from '@/components/PatientScreen';
-import { useCurrentPatientBundle } from '@/hooks/useCurrentPatientBundle';
-import { fonts, label, sizes, space } from '@/theme';
-
-const columns = [
-  ['morning', 'Morning'],
-  ['afternoon', 'Afternoon'],
-  ['night', 'Night'],
-  ['asNeeded', 'As needed'],
-] as const;
+import { ScheduleSlots } from '@/components/ScheduleSlots';
+import {
+  useCurrentPatientBundle,
+  useCurrentPatientLanguage,
+} from '@/hooks/useCurrentPatientBundle';
+import { fonts, space } from '@/theme';
 
 export default function TimetableScreen() {
   const bundle = useCurrentPatientBundle();
+  const language = useCurrentPatientLanguage();
+  const telugu = language === 'te';
+
   if (!bundle) {
     return (
-      <PatientScreen title="Timetable">
+      <PatientScreen title={telugu ? 'మందుల సమయాలు' : 'Timetable'}>
         <Card>
-          <Text style={textStyles.body}>No plan to display.</Text>
+          <Text style={telugu ? textStyles.bodyTe : textStyles.body}>
+            {telugu ? 'చూపించడానికి ప్రణాళిక లేదు.' : 'No plan to display.'}
+          </Text>
         </Card>
       </PatientScreen>
     );
@@ -28,110 +30,134 @@ export default function TimetableScreen() {
 
   return (
     <PatientScreen
-      title={bundle.language === 'te' ? 'మందుల సమయాలు' : 'Medicine timetable'}
-      subtitle={bundle.language === 'te' ? 'మీ ప్రణాళికలోని సమయాలు' : 'Times from your care plan'}
+      title={telugu ? 'మందుల సమయాలు' : 'Medicine timetable'}
+      subtitle={telugu ? 'మీ ప్రణాళికలోని సమయాలు' : 'Times from your care plan'}
     >
       {bundle.timetable.length === 0 ? (
         <Card>
-          <Text style={textStyles.body}>No medicine schedule is included in this plan.</Text>
+          <Text style={telugu ? textStyles.bodyTe : textStyles.body}>
+            {telugu
+              ? 'ఈ ప్రణాళికలో మందుల షెడ్యూల్ లేదు.'
+              : 'No medicine schedule is included in this plan.'}
+          </Text>
         </Card>
       ) : (
         bundle.timetable.map((entry, index) => (
-          <View key={`${entry.medicine}-${entry.frequency}`} style={styles.entry}>
+          <View key={`${entry.medicine}-${entry.frequency}-${index}`} style={styles.entry}>
             <View style={styles.entryHead}>
               <Text style={styles.number}>{String(index + 1).padStart(2, '0')}</Text>
               <Text style={styles.medicine}>{entry.medicine}</Text>
             </View>
-            <Text style={styles.dose}>
-              {[entry.dose, entry.frequency, entry.duration].filter(Boolean).join(' · ')}
-            </Text>
+            <View style={styles.facts}>
+              <Fact label={telugu ? 'మోతాదు' : 'Dose'} value={entry.dose} telugu={telugu} />
+              <Fact label={telugu ? 'ఎంత తరచుగా' : 'How often'} value={entry.frequency} telugu={telugu} />
+              <Fact label={telugu ? 'ఎంతకాలం' : 'Duration'} value={entry.duration} telugu={telugu} />
+            </View>
             {entry.slots ? (
-              <View style={styles.slots}>
-                {columns.map(([key, columnLabel]) => {
-                  const dose = entry.slots?.[key];
-                  if (!dose) return null;
-                  return (
-                    <View key={key} style={styles.slotRow}>
-                      <Text style={styles.slotLabel}>{columnLabel}</Text>
-                      <Text style={styles.slotDose}>{dose}</Text>
-                    </View>
-                  );
-                })}
-              </View>
+              <ScheduleSlots slots={entry.slots} language={language} />
             ) : (
-              <Text style={textStyles.muted}>Follow the directions shown in your plan.</Text>
+              <Text style={telugu ? styles.noteTe : textStyles.muted}>
+                {telugu
+                  ? 'మీ ప్రణాళికలో ఉన్న సూచనలను అనుసరించండి.'
+                  : 'Follow the directions shown in your plan.'}
+              </Text>
             )}
           </View>
         ))
       )}
-      <Text style={styles.footnote}>
-        Times are a display aid; the prescription&apos;s own wording is authoritative.
+      <Text style={[styles.footnote, telugu && styles.noteTe]}>
+        {telugu
+          ? 'సమయాలు చూపించడానికి మాత్రమే. మీ ప్రిస్క్రిప్షన్‌లోని మాటలే నిర్ణయం.'
+          : 'Times are a display aid. The prescription’s own wording is what to follow.'}
       </Text>
     </PatientScreen>
   );
 }
 
+function Fact({
+  label,
+  value,
+  telugu,
+}: {
+  label: string;
+  value: string;
+  telugu: boolean;
+}) {
+  const text = value.trim();
+  if (!text) return null;
+  return (
+    <View style={styles.fact}>
+      <Text style={[styles.factLabel, telugu && styles.factLabelTe]}>{label}</Text>
+      <Text selectable style={styles.factValue}>{text}</Text>
+    </View>
+  );
+}
+
 const styles = StyleSheet.create({
   entry: {
-    gap: space.x2,
+    gap: space.x3,
     padding: space.x4,
     borderWidth: 1,
-    borderColor: colors.rule,
-    borderRadius: 2,
+    borderColor: 'rgba(15, 92, 69, 0.10)',
+    borderRadius: 16,
     backgroundColor: colors.surface,
   },
   entryHead: {
     flexDirection: 'row',
-    alignItems: 'baseline',
+    alignItems: 'flex-start',
     gap: space.x2,
   },
   number: {
-    color: colors.muted,
+    color: colors.accent,
     fontFamily: fonts.mono,
-    fontSize: sizes.micro,
+    fontSize: 12,
+    lineHeight: 24,
+    fontWeight: '600',
   },
   medicine: {
     color: colors.ink,
     fontFamily: fonts.serif,
     fontSize: 20,
-    lineHeight: 25,
+    lineHeight: 26,
     fontWeight: Platform.OS === 'android' ? '700' : '600',
     flexShrink: 1,
   },
-  dose: {
+  facts: {
+    gap: space.x2,
+  },
+  fact: {
+    gap: 2,
+  },
+  factLabel: {
     color: colors.muted,
     fontFamily: fonts.sans,
-    fontSize: sizes.small,
-    lineHeight: 20,
-    paddingBottom: space.x1,
+    fontSize: 11,
+    fontWeight: '600',
+    letterSpacing: 0.8,
+    textTransform: 'uppercase',
   },
-  slots: {
-    borderTopWidth: 1,
-    borderTopColor: colors.rule,
+  factLabelTe: {
+    letterSpacing: 0,
+    textTransform: 'none',
+    fontSize: 13,
+    fontFamily: fonts.telugu,
   },
-  slotRow: {
-    flexDirection: 'row',
-    alignItems: 'baseline',
-    justifyContent: 'space-between',
-    paddingVertical: space.x2,
-    borderBottomWidth: 1,
-    borderBottomColor: colors.rule,
-  },
-  slotLabel: {
-    ...label,
-    color: colors.inkSoft,
-  },
-  slotDose: {
+  factValue: {
     color: colors.ink,
     fontFamily: fonts.serif,
-    fontSize: sizes.reading + 1,
-    fontWeight: Platform.OS === 'android' ? '700' : '600',
-    fontVariant: ['tabular-nums'],
+    fontSize: 16,
+    lineHeight: 22,
   },
   footnote: {
     color: colors.muted,
     fontFamily: fonts.sans,
-    fontSize: 12,
-    lineHeight: 18,
+    fontSize: 13,
+    lineHeight: 20,
+  },
+  noteTe: {
+    color: colors.muted,
+    fontFamily: fonts.telugu,
+    fontSize: 15,
+    lineHeight: 26,
   },
 });

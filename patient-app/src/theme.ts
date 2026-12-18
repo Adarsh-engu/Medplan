@@ -5,16 +5,17 @@ import { Platform } from 'react-native';
  * so a clinician moving between the two is reading the same instrument.
  */
 export const colors = {
-  paper: '#FAF8F3',
+  paper: '#F4F7F5',
   surface: '#FFFFFF',
-  ink: '#16211E',
+  ink: '#14221D',
   inkSoft: '#3E4A46',
-  muted: '#5F6B66',
-  rule: '#DBD5C8',
-  ruleStrong: '#B0A896',
-  accent: '#0F5C4A',
-  accentSoft: '#E8F0EB',
-  accentLine: '#B9D2C7',
+  muted: '#52635D',
+  rule: '#E3EBE7',
+  ruleStrong: '#DCE3E0',
+  accent: '#0F5C45',
+  accentDeep: '#0B4634',
+  accentSoft: '#ECF6F2',
+  accentLine: '#CBE5DA',
   hold: '#8C2F1D',
   holdSoft: '#F8EAE4',
   holdLine: '#E0BFB3',
@@ -24,11 +25,33 @@ export const colors = {
   onAccent: '#FFFFFF',
 };
 
-/** Georgia on iOS and web, Noto Serif on Android: the document voice. */
+/**
+ * The webpage sets Source Serif, IBM Plex Sans, and Noto Sans Telugu.
+ * Native builds use the closest installed faces; web loads the same families.
+ */
 export const fonts = {
-  serif: Platform.select({ ios: 'Georgia', android: 'serif', default: 'Georgia' }),
-  sans: Platform.select({ ios: 'System', android: 'sans-serif', default: 'system-ui' }),
-  mono: Platform.select({ ios: 'Menlo', android: 'monospace', default: 'ui-monospace' }),
+  serif: Platform.select({
+    web: '"Source Serif 4", Georgia, serif',
+    ios: 'Georgia',
+    android: 'serif',
+    default: 'Georgia',
+  }),
+  sans: Platform.select({
+    web: '"IBM Plex Sans", "Segoe UI", sans-serif',
+    ios: 'System',
+    android: 'sans-serif',
+    default: 'system-ui',
+  }),
+  mono: Platform.select({
+    web: '"IBM Plex Mono", ui-monospace, monospace',
+    ios: 'Menlo',
+    android: 'monospace',
+    default: 'ui-monospace',
+  }),
+  telugu: Platform.select({
+    web: '"Noto Sans Telugu", "Nirmala UI", sans-serif',
+    default: undefined,
+  }),
 };
 
 export const sizes = {
@@ -49,6 +72,22 @@ export const space = {
   x5: 20,
   x6: 28,
   x7: 36,
+};
+
+export const radius = {
+  sm: 12,
+  md: 16,
+  lg: 22,
+  pill: 999,
+};
+
+/** Soft lift used on the webpage cards, kept light so text stays the focus. */
+export const cardShadow = {
+  shadowColor: '#0F5C45',
+  shadowOpacity: 0.08,
+  shadowRadius: 14,
+  shadowOffset: { width: 0, height: 8 },
+  elevation: 2,
 };
 
 /** Uppercase tracking label, the only place we shout. */

@@ -1,103 +1,81 @@
-import { Redirect, Tabs, router } from 'expo-router';
-import { Platform, Pressable, StyleSheet, Text } from 'react-native';
+import { Redirect, Tabs } from 'expo-router';
+import { StyleSheet } from 'react-native';
+import { useSafeAreaInsets } from 'react-native-safe-area-context';
 
 import { colors } from '@/components/PatientScreen';
+import { TabMark } from '@/components/TabMark';
 import { useCurrentPatientLanguage } from '@/hooks/useCurrentPatientBundle';
 import { useSession } from '@/state/SessionContext';
-import { fonts, label } from '@/theme';
+import { fonts } from '@/theme';
 
 export default function TabLayout() {
-  const { currentUser, signOut } = useSession();
+  const { currentUser } = useSession();
   const language = useCurrentPatientLanguage();
+  const insets = useSafeAreaInsets();
   if (!currentUser) {
     return <Redirect href="/login" />;
   }
 
-  const logOut = () => {
-    signOut();
-    router.replace('/login');
-  };
+  const telugu = language === 'te';
 
   return (
     <Tabs
       screenOptions={{
-        headerStyle: {
-          backgroundColor: colors.paper,
-          borderBottomColor: colors.rule,
-          borderBottomWidth: 1,
-        },
-        headerTitleStyle: {
-          color: colors.ink,
-          fontFamily: fonts.serif,
-          fontSize: 17,
-          fontWeight: Platform.OS === 'android' ? '700' : '600',
-        },
-        headerShadowVisible: false,
+        headerShown: false,
         tabBarActiveTintColor: colors.accent,
         tabBarInactiveTintColor: colors.muted,
         tabBarStyle: {
           backgroundColor: colors.surface,
           borderTopColor: colors.rule,
-          borderTopWidth: 1,
-          height: 52,
+          borderTopWidth: StyleSheet.hairlineWidth,
+          height: 62 + insets.bottom,
           paddingTop: 8,
-          paddingBottom: 8,
+          paddingBottom: Math.max(insets.bottom, 8),
+          elevation: 0,
+          shadowOpacity: 0,
         },
-        tabBarIconStyle: { display: 'none' },
-        tabBarLabelPosition: 'beside-icon',
         tabBarLabelStyle: {
-          fontFamily: fonts.sans,
-          fontSize: 12,
+          fontFamily: telugu ? fonts.telugu : fonts.sans,
+          fontSize: telugu ? 11 : 11,
           fontWeight: '600',
-          letterSpacing: 0.2,
-          marginBottom: 8,
+          letterSpacing: 0,
+          marginTop: 2,
         },
-        headerRight: () => (
-          <Pressable accessibilityRole="button" onPress={logOut} style={styles.accountButton}>
-            <Text style={styles.accountText}>Switch account</Text>
-          </Pressable>
-        ),
       }}
     >
+      <Tabs.Screen name="index" options={{ href: null }} />
       <Tabs.Screen
         name="plan"
         options={{
-          title: language === 'te' ? 'ప్రణాళిక' : 'Plan',
-          tabBarLabel: language === 'te' ? 'ప్రణాళిక' : 'Plan',
+          title: telugu ? 'ప్రణాళిక' : 'Plan',
+          tabBarLabel: telugu ? 'ప్రణాళిక' : 'Plan',
+          tabBarIcon: ({ color }) => <TabMark name="plan" color={color} />,
         }}
       />
       <Tabs.Screen
         name="timetable"
         options={{
-          title: language === 'te' ? 'మందుల సమయాలు' : 'Timetable',
-          tabBarLabel: language === 'te' ? 'సమయాలు' : 'Timetable',
+          title: telugu ? 'సమయాలు' : 'Timetable',
+          tabBarLabel: telugu ? 'సమయాలు' : 'Timetable',
+          tabBarIcon: ({ color }) => <TabMark name="time" color={color} />,
         }}
       />
       <Tabs.Screen
         name="fridge-sheet"
         options={{
-          title: language === 'te' ? 'ఫ్రిజ్ షీట్' : 'Fridge sheet',
-          tabBarLabel: language === 'te' ? 'ఫ్రిజ్' : 'Fridge',
+          title: telugu ? 'ఫ్రిజ్' : 'Fridge',
+          tabBarLabel: telugu ? 'ఫ్రిజ్' : 'Fridge',
+          tabBarIcon: ({ color }) => <TabMark name="fridge" color={color} />,
         }}
       />
       <Tabs.Screen
         name="voice"
         options={{
-          title: language === 'te' ? 'వాయిస్' : 'Voice',
-          tabBarLabel: language === 'te' ? 'వాయిస్' : 'Voice',
+          title: telugu ? 'వాయిస్' : 'Voice',
+          tabBarLabel: telugu ? 'వాయిస్' : 'Voice',
+          tabBarIcon: ({ color }) => <TabMark name="voice" color={color} />,
         }}
       />
     </Tabs>
   );
 }
-
-const styles = StyleSheet.create({
-  accountButton: {
-    paddingHorizontal: 16,
-    paddingVertical: 8,
-  },
-  accountText: {
-    ...label,
-    color: colors.accent,
-  },
-});
