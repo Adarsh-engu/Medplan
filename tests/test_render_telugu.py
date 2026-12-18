@@ -319,7 +319,8 @@ WOUND_SOURCE = (
     "Keep the incision clean and dry. "
     "Remove the dressing after 24 hours. "
     "Do not\nsoak the wound until it has healed. "
-    "- Ibuprofen 200 mg - discontinue because it is no longer needed."
+    "- Ibuprofen 200 mg - discontinue because it is no longer needed. "
+    "Bring your medication list."
 )
 
 
@@ -347,6 +348,12 @@ def wound_care_plan() -> CarePlan:
                     "text": "Do not soak the wound until it has healed.",
                     "source_quote": "Do not\nsoak the wound until it has healed.",
                 },
+            ],
+            "other_advice": [
+                {
+                    "text": "Bring your medication list.",
+                    "source_quote": "Bring your medication list.",
+                }
             ],
         },
         context={"source_text": WOUND_SOURCE},
@@ -416,11 +423,155 @@ def test_telugu_collapses_wrapped_source_lines():
         assert line == line.strip()
 
 
-def test_english_output_ignores_wound_care_section():
-    # The English renderer has never emitted a wound care section; adding one to
-    # Telugu must not change the English text.
+def test_english_renders_wound_care_and_other_advice():
     text = render_english(wound_care_plan())
-    assert "wound care" not in text.casefold()
+
+    assert "\nWound care\n- Keep the incision clean and dry." in text
+    assert "\nOther advice\n- Bring your medication list." in text
+
+
+def test_both_renderers_include_every_nonempty_patient_field() -> None:
+    source = (
+        "Type 2 diabetes.\n"
+        "Metformin 500 mg by mouth twice daily with food for 7 days.\n"
+        "Seek care for persistent vomiting.\n"
+        "Review with Dr Smith in 2 weeks; bring glucose log.\n"
+        "Walk daily.\n"
+        "Avoid heavy lifting.\n"
+        "Stable at discharge.\n"
+        "Choose balanced meals.\n"
+        "Stop Aspirin 81 mg.\n"
+        "Keep dressing clean and dry.\n"
+        "Bring a medication list.\n"
+    )
+    plan = CarePlan.model_validate(
+        {
+            "diagnosis_summary": {
+                "text": "Type 2 diabetes.",
+                "source_quote": "Type 2 diabetes.",
+            },
+            "medications": [
+                {
+                    "name": "Metformin",
+                    "dose": "500 mg",
+                    "frequency": "twice daily",
+                    "duration_days": 7,
+                    "route": "by mouth",
+                    "with_food": True,
+                    "plain_language_purpose": "helps control blood sugar",
+                    "source_quote": (
+                        "Metformin 500 mg by mouth twice daily with food for 7 days."
+                    ),
+                }
+            ],
+            "warnings": [
+                {
+                    "text": "Seek care for persistent vomiting.",
+                    "source_quote": "Seek care for persistent vomiting.",
+                }
+            ],
+            "follow_ups": [
+                {
+                    "instruction": "Review with Dr Smith",
+                    "when": "in 2 weeks",
+                    "bring": ["glucose log"],
+                    "source_quote": "Review with Dr Smith in 2 weeks; bring glucose log.",
+                }
+            ],
+            "lifestyle_advice": [
+                {"text": "Walk daily.", "source_quote": "Walk daily."}
+            ],
+            "instructions": [
+                {"text": "Avoid heavy lifting.", "source_quote": "Avoid heavy lifting."}
+            ],
+            "condition_on_discharge": [
+                {"text": "Stable at discharge.", "source_quote": "Stable at discharge."}
+            ],
+            "diet": [
+                {"text": "Choose balanced meals.", "source_quote": "Choose balanced meals."}
+            ],
+            "stop_medicines": [
+                {
+                    "text": "Aspirin 81 mg",
+                    "source_quote": "Stop Aspirin 81 mg.",
+                }
+            ],
+            "wound_care": [
+                {
+                    "text": "Keep dressing clean and dry.",
+                    "source_quote": "Keep dressing clean and dry.",
+                }
+            ],
+            "other_advice": [
+                {
+                    "text": "Bring a medication list.",
+                    "source_quote": "Bring a medication list.",
+                }
+            ],
+            "continue_previous_medications": True,
+        },
+        context={"source_text": source},
+    )
+    translated = {
+        "diagnosis_summary": TranslationResult("Type 2 diabetes.", False, False),
+        "medication_purpose:0": TranslationResult(
+            "helps control blood sugar", False, False
+        ),
+        "medication_frequency:0": TranslationResult("twice daily", False, False),
+        "medication_route:0": TranslationResult("by mouth", False, False),
+        "medication_food:0": TranslationResult("with food", False, False),
+        "medication_duration:0": TranslationResult("for 7 days", False, False),
+        "warning:0": TranslationResult(
+            "Seek care for persistent vomiting.", False, False
+        ),
+        "follow_up:0": TranslationResult(
+            "Review with Dr Smith in 2 weeks.", False, False
+        ),
+        "instruction:0": TranslationResult("Avoid heavy lifting.", False, False),
+        "wound_care:0": TranslationResult(
+            "Keep dressing clean and dry.", False, False
+        ),
+        "other_advice:0": TranslationResult("Bring a medication list.", False, False),
+        "lifestyle_advice:0": TranslationResult("Walk daily.", False, False),
+        "diet:0": TranslationResult("Choose balanced meals.", False, False),
+        "condition_on_discharge:0": TranslationResult(
+            "Stable at discharge.", False, False
+        ),
+        "stop_medicine:0": TranslationResult("Stop Aspirin 81 mg.", False, False),
+    }
+
+    english = render_english(plan)
+    telugu = render_telugu(plan, translated)
+    for value in (
+        "Type 2 diabetes.",
+        "Metformin",
+        "500 mg",
+        "twice daily",
+        "by mouth",
+        "with food",
+        "7 days",
+        "helps control blood sugar",
+        "Seek care for persistent vomiting.",
+        "Review with Dr Smith",
+        "glucose log",
+        "Walk daily.",
+        "Avoid heavy lifting.",
+        "Stable at discharge.",
+        "Choose balanced meals.",
+        "Aspirin 81 mg",
+        "Keep dressing clean and dry.",
+        "Bring a medication list.",
+    ):
+        assert value in english
+        assert value in telugu
+    assert "In 2 weeks" in english
+    assert "in 2 weeks" in telugu
+    assert "Continue the medicines you were already taking as before." in english
+    assert "ఇప్పటికే వాడుతున్న మందులను మునుపటిలాగే కొనసాగించండి." in telugu
+    assert check_faithfulness(plan, english, source).status == "VERIFIED"
+    assert (
+        check_faithfulness(plan, telugu, source, check_text_fields=False).status == "VERIFIED"
+    )
 
 
 def test_telugu_medicine_line_has_no_doubled_punctuation():

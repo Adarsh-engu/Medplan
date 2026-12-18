@@ -90,6 +90,33 @@ def test_plain_text_copy_share_detects_verbatim_advice_but_not_a_rewrite() -> No
 
 
 @pytest.mark.parametrize(
+    "instruction",
+    [
+        "Walking is encouraged.",
+        "Ambulation with assistance.",
+        "Mobilise as tolerated.",
+        "Do the prescribed exercise.",
+        "Attend physiotherapy.",
+        "Use stairs carefully.",
+        "Avoid heavy lifting.",
+        "Do not squat.",
+        "Limit standing.",
+        "Avoid prolonged sitting.",
+        "Rest as needed.",
+        "Maintain a safe sleep position.",
+    ],
+)
+def test_instruction_keyword_is_categorized_as_activity(instruction: str) -> None:
+    assert submit._instruction_category(instruction, instruction) == "activity"
+
+
+def test_instruction_without_activity_keyword_remains_other_advice() -> None:
+    instruction = "Bring your medication list."
+
+    assert submit._instruction_category(instruction, instruction) == "other_advice"
+
+
+@pytest.mark.parametrize(
     "continue_previous",
     (True, False),
 )

@@ -12,6 +12,7 @@ from medplain.fridge_sheet import (
     _make_story,
     _warning_translation,
     build_fridge_sheet_pdf,
+    build_timetable,
     medicine_time_cells,
 )
 from medplain.review import HumanReviewRequired
@@ -70,8 +71,9 @@ def test_time_table_dose_cells_follow_supported_frequency_mapping() -> None:
         ("twice daily", ("100 mg", "", "100 mg", "")),
         ("TDS", ("100 mg", "100 mg", "100 mg", "")),
         ("three times daily", ("100 mg", "100 mg", "100 mg", "")),
-        ("SOS", ("", "", "", "100 mg")),
-        ("as needed", ("", "", "", "100 mg")),
+        ("SOS", None),
+        ("as needed", None),
+        ("once daily as needed", None),
         ("HS", ("", "", "100 mg", "")),
     ):
         plan, _ = _plan_with_medicines()
@@ -87,6 +89,31 @@ def test_unknown_frequency_is_not_mapped_to_a_guessed_time() -> None:
     medication = plan.medications[0].model_copy(update={"frequency": "every morning"})
 
     assert medicine_time_cells(medication) is None
+
+
+def test_as_needed_medicine_has_its_own_entry_not_a_time_slot() -> None:
+    plan, source = _plan_with_medicines()
+    medication = plan.medications[0].model_copy(
+        update={"frequency": "once daily as needed"}
+    )
+    plan = plan.model_copy(update={"medications": [medication]})
+
+    assert medicine_time_cells(medication) is None
+    assert build_timetable(plan)[0]["slots"] is None
+
+    story = _make_story(
+        plan,
+        source,
+        "H2S-SYNTHETIC",
+        date(2026, 12, 13),
+        include_telugu=False,
+        cell_padding=0.7,
+    )
+    paragraphs = "\n".join(
+        element.getPlainText() for element in story if isinstance(element, Paragraph)
+    )
+    assert "As-needed medicines / అవసరమైనప్పుడు" in paragraphs
+    assert "Medicine1" in paragraphs
 
 
 def test_follow_up_line_uses_the_clinic_after_a_dash() -> None:

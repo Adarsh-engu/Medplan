@@ -64,6 +64,13 @@ _ACTIVITY_OR_INSTRUCTIONS = re.compile(
     r"\s*[:,-]",
     re.IGNORECASE | re.MULTILINE,
 )
+_ACTIVITY_KEYWORD = re.compile(
+    r"\b(?:walk(?:s|ed|ing)?|ambulation|mobilis(?:e|ed|ing|ation)|"
+    r"mobiliz(?:e|ed|ing|ation)|exercise(?:s|d|ing)?|physiotherapy|stairs|"
+    r"lift(?:ing)?|squat(?:s|ting)?|stand(?:s|ing)?|sit(?:s|ting)?|"
+    r"rest(?:s|ed|ing)?|sleep\s+position)\b",
+    re.IGNORECASE,
+)
 _WORD = re.compile(r"[A-Za-z]+(?:['’][A-Za-z]+)*|\d+(?:\.\d+)?")
 _COPY_WORD = re.compile(r"[A-Za-z]+(?:['’][A-Za-z]+)*")
 _DOSE_MENTION = re.compile(
@@ -165,7 +172,9 @@ def _instruction_category(source_text: str, quote: str) -> str:
     last_label = None
     for match in _ACTIVITY_OR_INSTRUCTIONS.finditer(source_text, 0, quote_start):
         last_label = match.group("label").casefold()
-    return "activity" if last_label and last_label.startswith("activity") else "other_advice"
+    if (last_label and last_label.startswith("activity")) or _ACTIVITY_KEYWORD.search(quote):
+        return "activity"
+    return "other_advice"
 
 
 def _medication_how_to_take(medication: Medication) -> str:

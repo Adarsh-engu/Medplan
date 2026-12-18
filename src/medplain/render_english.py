@@ -24,8 +24,10 @@ def render_english(
     translations: Mapping[str, TranslationResult] | None = None,
 ) -> str:
     """Render a care plan with fixed templates and no language-model calls."""
+    sections = [f"Diagnosis: {plan.diagnosis_summary.text}"]
+
     if plan.medications:
-        sections = ["Your medicines"]
+        sections.append("Your medicines")
         for medication in plan.medications:
             medication_label = medication.name
             if medication.plain_language_purpose:
@@ -56,18 +58,17 @@ def render_english(
                 sections.append(f"- {medication_label}: Take {' '.join(details)}{food}{duration}.")
             else:
                 sections.append(f"- {medication_label}.")
-    else:
-        sections = []
-
-    if translations is not None:
-        sections.insert(
-            0,
-            f"Diagnosis: {plan.diagnosis_summary.text}",
-        )
-
     if plan.instructions:
         sections.append("\nInstructions")
         sections.extend(f"- {_sentence(instruction.text)}" for instruction in plan.instructions)
+
+    if plan.wound_care:
+        sections.append("\nWound care")
+        sections.extend(f"- {_sentence(item.text)}" for item in plan.wound_care)
+
+    if plan.other_advice:
+        sections.append("\nOther advice")
+        sections.extend(f"- {_sentence(item.text)}" for item in plan.other_advice)
 
     if plan.stop_medicines:
         sections.append("\nMedicines to stop")
@@ -84,15 +85,24 @@ def render_english(
 
     if plan.follow_ups:
         sections.append("\nYour next visit")
-        for index, follow_up in enumerate(plan.follow_ups):
+        for follow_up in plan.follow_ups:
             instruction = _sentence(follow_up.instruction)
             normalized_instruction = " ".join(follow_up.instruction.casefold().split())
             normalized_when = " ".join((follow_up.when or "").casefold().split())
             if follow_up.when and normalized_when not in normalized_instruction:
                 when = follow_up.when[0].upper() + follow_up.when[1:]
-                sections.append(f"- {when}: {instruction}")
+                line = f"- {when}: {instruction}"
             else:
-                sections.append(f"- {instruction}")
+                line = f"- {instruction}"
+            missing_bring = [
+                item
+                for item in follow_up.bring
+                if " ".join(item.casefold().split())
+                not in " ".join(follow_up.instruction.casefold().split())
+            ]
+            if missing_bring:
+                line += f" Bring: {', '.join(missing_bring)}."
+            sections.append(line)
 
     if plan.lifestyle_advice or plan.diet:
         sections.append("\nDaily habits")

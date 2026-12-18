@@ -167,15 +167,35 @@ def render_telugu(
             translation = _get_translation(translations, "wound_care", index)
             sections.append(_free_text_line(item.source_quote, translation))
 
+    if plan.other_advice:
+        sections.append("\nఇతర సూచనలు")
+        for index, item in enumerate(plan.other_advice):
+            translation = _get_translation(translations, "other_advice", index)
+            sections.append(_free_text_line(item.source_quote, translation))
+
     if plan.follow_ups:
         sections.append("\nతదుపరి సందర్శన")
         for index, follow_up in enumerate(plan.follow_ups):
             translation = _get_translation(translations, "follow_up", index)
             if translation is None or translation.needs_translation_review:
-                sections.append(f"- {_clean_line(follow_up.source_quote)}")
+                rendered_follow_up = follow_up.source_quote
+                sections.append(f"- {_clean_line(rendered_follow_up)}")
+                missing_bring = [
+                    item
+                    for item in follow_up.bring
+                    if " ".join(item.casefold().split())
+                    not in " ".join(rendered_follow_up.casefold().split())
+                ]
+                if missing_bring:
+                    sections.append(
+                        f"- తీసుకురావాల్సినవి: "
+                        f"{', '.join(_clean_line(item) for item in missing_bring)}"
+                    )
                 continue
 
             timing = ""
+            rendered_follow_up = translation.text
+            use_source_quote = False
             if follow_up.when:
                 normalized_instruction = " ".join(follow_up.instruction.casefold().split())
                 normalized_source = " ".join(follow_up.source_quote.casefold().split())
@@ -190,11 +210,26 @@ def render_telugu(
                         translation_key("follow_up_when", index),
                     )
                     if when_translation.needs_translation_review:
-                        sections.append(f"- {follow_up.source_quote}")
-                        continue
-                    timing = f"- {when_translation.text}\n"
-            prefix = "  " if timing else "- "
-            sections.append(f"{timing}{prefix}{_clean_line(translation.text)}")
+                        rendered_follow_up = follow_up.source_quote
+                        use_source_quote = True
+                    else:
+                        timing = f"- {when_translation.text}\n"
+            if use_source_quote:
+                sections.append(f"- {_clean_line(rendered_follow_up)}")
+            else:
+                prefix = "  " if timing else "- "
+                sections.append(f"{timing}{prefix}{_clean_line(rendered_follow_up)}")
+            normalized_rendered = " ".join(rendered_follow_up.casefold().split())
+            missing_bring = [
+                item
+                for item in follow_up.bring
+                if " ".join(item.casefold().split()) not in normalized_rendered
+            ]
+            if missing_bring:
+                sections.append(
+                    f"- తీసుకురావాల్సినవి: "
+                    f"{', '.join(_clean_line(item) for item in missing_bring)}"
+                )
 
     if plan.lifestyle_advice or plan.diet:
         sections.append("\nరోజువారీ అలవాట్లు")

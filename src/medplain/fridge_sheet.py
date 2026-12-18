@@ -38,9 +38,8 @@ _VISIT_LOCATION = re.compile(
     re.I,
 )
 
-_TIMING_COLUMNS = ("Morning", "Afternoon", "Night", "As needed")
-_TIME_HEADINGS_TE = ("ఉదయం", "మధ్యాహ్నం", "రాత్రి", "అవసరమైనప్పుడు")
 _FREQUENCY_MAP: tuple[tuple[re.Pattern[str], tuple[int, ...]], ...] = (
+    (re.compile(r"\b(?:SOS|PRN|as\s+needed)\b", re.I), (3,)),
     (
         re.compile(r"\b(?:OD|once\s+daily|once\s+a\s+day)\b|^\s*daily\s*$", re.I),
         (0,),
@@ -50,9 +49,10 @@ _FREQUENCY_MAP: tuple[tuple[re.Pattern[str], tuple[int, ...]], ...] = (
         re.compile(r"\b(?:TDS|TID|three\s+times\s+daily|three\s+times\s+a\s+day)\b", re.I),
         (0, 1, 2),
     ),
-    (re.compile(r"\b(?:SOS|PRN|as\s+needed)\b", re.I), (3,)),
     (re.compile(r"\b(?:HS|at\s+night|every\s+night)\b", re.I), (2,)),
 )
+_TIMING_COLUMNS = ("Morning", "Afternoon", "Night")
+_TIME_HEADINGS_TE = ("ఉదయం", "మధ్యాహ్నం", "రాత్రి")
 _WARNING_TELUGU: tuple[tuple[re.Pattern[str], str], ...] = (
     (re.compile(r"\bchest\s+pain\b", re.I), "ఛాతీ నొప్పి"),
     (
@@ -178,9 +178,9 @@ def _frequency_columns(frequency: str | None) -> tuple[int, ...] | None:
 
 
 def medicine_time_cells(medication: Medication) -> tuple[str, str, str, str] | None:
-    """Return dose cells in Morning/Afternoon/Night/As-needed order, or None if unmapped."""
+    """Return fixed-time dose cells, or None when no time slot should be implied."""
     columns = _frequency_columns(medication.frequency)
-    if columns is None:
+    if columns is None or columns == (3,):
         return None
     dose = medication.dose or "—"
     cells = tuple(dose if index in columns else "" for index in range(4))
@@ -303,7 +303,10 @@ def _medicine_row(
         details += f"<br/><font name='MedplainTelugu' size='10'>{_escape(direction_te)}</font>"
     row: list[Any] = [Paragraph(details, styles["cell"])]
     cells = medicine_time_cells(medication) or ("", "", "", "")
-    row.extend(Paragraph(_escape(cell), styles["cell_center"]) for cell in cells)
+    row.extend(
+        Paragraph(_escape(cell), styles["cell_center"])
+        for cell in cells[: len(_TIMING_COLUMNS)]
+    )
     return tuple(row)
 
 
@@ -481,8 +484,12 @@ def _make_story(
         ]
         rows = [header]
         ask_doctor: list[str] = []
+        as_needed: list[Medication] = []
         for medication in plan.medications:
-            if _frequency_columns(medication.frequency) is None:
+            columns = _frequency_columns(medication.frequency)
+            if columns == (3,):
+                as_needed.append(medication)
+            elif columns is None:
                 direction_en, direction_te = _how_to_take(medication)
                 ask_doctor.append(
                     f"<b>{_escape(medication.name)}</b> "
@@ -503,30 +510,47 @@ def _make_story(
                             "<b>Ask the doctor:</b> " + medication_details,
                             styles["cell"],
                         ),
-                        *(Paragraph("", styles["cell_center"]) for _ in range(4)),
+                        *(
+                            Paragraph("", styles["cell_center"])
+                            for _ in range(len(_TIMING_COLUMNS))
+                        ),
                     ]
                 )
-        page_width = A4[0] - 24 * mm
-        medicine_width = 210
-        time_width = (page_width - medicine_width) / 4
-        widths = [medicine_width] + [time_width] * 4
-        table = Table(rows, colWidths=widths, repeatRows=1, hAlign="LEFT", splitByRow=1)
-        table.setStyle(
-            TableStyle(
-                [
-                    ("BACKGROUND", (0, 0), (-1, 0), _PALE_BLUE),
-                    ("TEXTCOLOR", (0, 0), (-1, -1), _INK),
-                    ("GRID", (0, 0), (-1, -1), 0.45, _GRID),
-                    ("VALIGN", (0, 0), (-1, -1), "MIDDLE"),
-                    ("LEFTPADDING", (0, 0), (-1, -1), cell_padding),
-                    ("RIGHTPADDING", (0, 0), (-1, -1), cell_padding),
-                    ("TOPPADDING", (0, 0), (-1, -1), cell_padding),
-                    ("BOTTOMPADDING", (0, 0), (-1, -1), cell_padding),
-                    ("BACKGROUND", (-1, 1), (-1, -1), _PALE_BLUE),
-                ]
+        if len(rows) > 1:
+            page_width = A4[0] - 24 * mm
+            medicine_width = 210
+            time_width = (page_width - medicine_width) / len(_TIMING_COLUMNS)
+            widths = [medicine_width] + [time_width] * len(_TIMING_COLUMNS)
+            table = Table(rows, colWidths=widths, repeatRows=1, hAlign="LEFT", splitByRow=1)
+            table.setStyle(
+                TableStyle(
+                    [
+                        ("BACKGROUND", (0, 0), (-1, 0), _PALE_BLUE),
+                        ("TEXTCOLOR", (0, 0), (-1, -1), _INK),
+                        ("GRID", (0, 0), (-1, -1), 0.45, _GRID),
+                        ("VALIGN", (0, 0), (-1, -1), "MIDDLE"),
+                        ("LEFTPADDING", (0, 0), (-1, -1), cell_padding),
+                        ("RIGHTPADDING", (0, 0), (-1, -1), cell_padding),
+                        ("TOPPADDING", (0, 0), (-1, -1), cell_padding),
+                        ("BOTTOMPADDING", (0, 0), (-1, -1), cell_padding),
+                        ("BACKGROUND", (-1, 1), (-1, -1), _PALE_BLUE),
+                    ]
+                )
             )
-        )
-        story.append(table)
+            story.append(table)
+        if as_needed:
+            story.append(Paragraph("As-needed medicines / అవసరమైనప్పుడు", styles["heading"]))
+            for medication in as_needed:
+                direction_en, direction_te = _how_to_take(medication)
+                details = (
+                    f"<b>{_escape(medication.name)}</b> "
+                    f"{_escape(medication.dose or '—')} — {_escape(direction_en)}"
+                )
+                if include_telugu:
+                    details += (
+                        f"<br/><font name='MedplainTelugu'>{_escape(direction_te)}</font>"
+                    )
+                story.append(Paragraph(details, styles["cell"]))
     else:
         story.append(Paragraph("No discharge medicines listed.", styles["small"]))
 

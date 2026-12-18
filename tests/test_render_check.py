@@ -60,6 +60,7 @@ def make_plan(*, dose: str = "500 mg") -> CarePlan:
 
 def test_renderer_matches_golden_output() -> None:
     assert render_english(make_plan()) == (
+        "Diagnosis: Type 2 diabetes mellitus.\n"
         "Your medicines\n"
         "- Metformin: Take 500 mg twice daily with food.\n"
         "- Amlodipine: Take 5 mg once daily.\n"

@@ -65,7 +65,7 @@ export default function TimetableScreen() {
         ))
       )}
       <Text style={styles.footnote}>
-        One row per medicine. Empty times mean no dose at that time.
+        Times are a display aid; the prescription&apos;s own wording is authoritative.
       </Text>
     </PatientScreen>
   );

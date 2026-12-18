@@ -1,6 +1,16 @@
 """Pydantic schemas for care plans extracted from discharge summaries."""
 
+import re
+
 from pydantic import BaseModel, ConfigDict, Field, ValidationInfo, model_validator
+
+_LEADING_LIST_MARKER = re.compile(r"^\s*[-*]\s+")
+
+
+def _strip_leading_list_markers(value: str) -> str:
+    while _LEADING_LIST_MARKER.match(value):
+        value = _LEADING_LIST_MARKER.sub("", value, count=1)
+    return value
 
 
 class SourceQuotedModel(BaseModel):
@@ -9,6 +19,24 @@ class SourceQuotedModel(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
     source_quote: str = Field(min_length=1, max_length=300)
+
+    @model_validator(mode="before")
+    @classmethod
+    def strip_list_markers(cls, value: object) -> object:
+        if not isinstance(value, dict):
+            return value
+        cleaned = dict(value)
+        for field_name, field_value in cleaned.items():
+            if field_name == "source_quote":
+                continue
+            if isinstance(field_value, str):
+                cleaned[field_name] = _strip_leading_list_markers(field_value)
+            elif isinstance(field_value, list):
+                cleaned[field_name] = [
+                    _strip_leading_list_markers(item) if isinstance(item, str) else item
+                    for item in field_value
+                ]
+        return cleaned
 
     @model_validator(mode="after")
     def quote_is_in_source(self, info: ValidationInfo) -> "SourceQuotedModel":
